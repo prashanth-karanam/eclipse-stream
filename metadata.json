@@ -1,0 +1,6 @@
+{
+  "name": "Eclipse Stream",
+  "description": "A sleek, unified cinematic universe and media tracker for anime, manhwa, TV series, and movies with multi-server streaming and insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

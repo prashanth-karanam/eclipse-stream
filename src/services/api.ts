@@ -1,0 +1,150 @@
+import { MediaCategory, MediaItem, MediaSourceType } from '../types/media';
+import { IN_SITE_EMBED_SERVERS } from '../data/fmhySources';
+
+export interface CatalogResponse {
+  items: MediaItem[];
+  sections?: {
+    movies: MediaItem[];
+    series: MediaItem[];
+    anime: MediaItem[];
+    manhwa: MediaItem[];
+    manga: MediaItem[];
+    kdrama: MediaItem[];
+  };
+  page: number;
+  category: string;
+}
+
+export async function fetchCatalog(
+  category: MediaCategory = 'all',
+  page = 1,
+  language?: string
+): Promise<CatalogResponse> {
+  const params = new URLSearchParams({ category, page: String(page) });
+  if (language && language !== 'all') params.set('language', language);
+  const res = await fetch(`/api/catalog?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error('Unable to load catalog');
+  }
+  return await res.json();
+}
+
+export async function searchMedia(query: string, category: MediaCategory = 'all'): Promise<MediaItem[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+  const res = await fetch(`/api/search?q=${encodeURIComponent(clean)}&category=${encodeURIComponent(category)}`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.items || [];
+}
+
+export async function fetchMediaDetails(source: MediaSourceType, sourceId: string): Promise<MediaItem> {
+  const res = await fetch(`/api/details/${encodeURIComponent(source)}/${encodeURIComponent(sourceId)}`);
+  if (!res.ok) {
+    throw new Error('Unable to load media details');
+  }
+  return await res.json();
+}
+
+export async function fetchManhwaPages(chapterId: string): Promise<string[]> {
+  const res = await fetch(`/api/manhwa/pages/${encodeURIComponent(chapterId)}`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.pages || [];
+}
+
+export async function resolveTmdbId(
+  title: string,
+  type: 'tv' | 'movie' = 'tv',
+  year?: string | number
+): Promise<number | null> {
+  const params = new URLSearchParams({ title, type });
+  if (year) params.set('year', String(year));
+  const res = await fetch(`/api/resolve-tmdb?${params.toString()}`);
+  if (!res.ok) return null;
+  const data = await res.json();
+  return data.tmdbId || null;
+}
+
+/** Source order per kind of title: the first healthy one becomes the default. */
+// Ad-light hosts are kept. The pop-up heavy ones were removed from the roster.
+const ORDER_BY_CATEGORY: Record<string, string[]> = {
+  anime: ['vidrock', 'vidfast', 'fmfau', 'vidlink', 'vidsrc-me'],
+  kdrama: ['filmu', 'vidfast', 'vidlink', 'vidrock', 'cinemaos', 'mapple', 'catflix', 'viduki-2'],
+  movies: ['vidrock', 'fmfau', 'catflix', 'filmu', 'vidlink', 'vidfast'],
+  series: ['vidrock', 'fmfau', 'catflix', 'filmu', 'vidlink', 'vidfast', 'cinemaos', 'mapple'],
+};
+
+export function getAvailableServersForMedia(media: MediaItem) {
+  const isAnimated =
+    media.category === 'anime' ||
+    (media.genres || []).some((g) => ['animation', 'anime'].includes(g.toLowerCase()));
+
+  const animeServers = IN_SITE_EMBED_SERVERS.filter(
+    (server) => server.category === 'anime' && isAnimated && Boolean(media.sourceId)
+  );
+  const universalServers = IN_SITE_EMBED_SERVERS.filter(
+    (server) => server.category === 'universal' && Boolean(media.tmdbId)
+  );
+  const trailerServers = IN_SITE_EMBED_SERVERS.filter(
+    (server) => server.category === 'trailer' && Boolean(media.trailerYoutubeId)
+  );
+
+  // Order by importance for the current category and genre: a source that is
+  // strongest for this kind of title moves up, the rest keep their rank.
+  const order = ORDER_BY_CATEGORY[isAnimated ? 'anime' : media.category] || [];
+  const ranked = [...animeServers, ...universalServers].sort((a, b) => {
+    const score = (server: (typeof universalServers)[number]) => {
+      const index = order.indexOf(server.id);
+      if (index !== -1) return index;
+      const matches = server.strengths.includes(media.category) || (isAnimated && server.strengths.includes('anime'));
+      return 100 + server.basePriority - (matches ? 10 : 0);
+    };
+    return score(a) - score(b);
+  });
+
+  return [...ranked, ...trailerServers];
+}
+
+/** Ask the server which sources answer for this exact title and episode. */
+export async function fetchSourceHealth(
+  media: MediaItem,
+  season = 1,
+  episode = 1
+): Promise<Record<string, boolean>> {
+  if (!media.tmdbId) return {};
+  const params = new URLSearchParams({
+    id: String(media.tmdbId),
+    type: media.type === 'movie' || media.category === 'movies' ? 'movie' : 'tv',
+    season: String(season),
+    episode: String(episode),
+  });
+  if (media.source === 'anilist-anime') params.set('anilist', String(media.sourceId));
+  try {
+    const res = await fetch(`/api/sources/health?${params.toString()}`);
+    if (!res.ok) return {};
+    const data = await res.json();
+    return data.status || {};
+  } catch {
+    return {};
+  }
+}
+
+export function buildEmbedUrl(
+  media: MediaItem,
+  serverId: string,
+  season = 1,
+  episode = 1
+): string | null {
+  const server = IN_SITE_EMBED_SERVERS.find((s) => s.id === serverId);
+  if (!server) return null;
+  return server.buildUrl({
+    tmdbId: media.tmdbId,
+    malId: media.malId,
+    anilistId: media.source === 'anilist-anime' ? media.sourceId : undefined,
+    season,
+    episode,
+    type: media.type === 'movie' || media.category === 'movies' ? 'movie' : 'tv',
+    trailerYoutubeId: media.trailerYoutubeId,
+  });
+}
