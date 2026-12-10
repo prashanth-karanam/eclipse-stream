@@ -10,6 +10,8 @@ import {
 } from '../services/api';
 import {
   X,
+  ArrowLeft,
+  RotateCcw,
   Maximize,
   Minimize,
   Maximize2,
@@ -175,6 +177,36 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     };
   }, [isFullscreen, revealFsControls]);
 
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const token = `player-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      window.history.pushState({ eclipsePlayerToken: token }, '');
+    } catch {}
+
+    const onPopState = () => {
+      onCloseRef.current();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (getFullscreenEl() && document.exitFullscreen) {
+        try {
+          void document.exitFullscreen();
+        } catch {}
+      }
+      try {
+        if (window.history.state?.eclipsePlayerToken === token) {
+          window.history.back();
+        }
+      } catch {}
+    };
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -186,6 +218,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           setIsPseudoFullscreen(false);
           return;
         }
+        onClose();
+        return;
+      }
+
+      if ((e.altKey && e.key === 'ArrowLeft') || e.key === 'BrowserBack') {
+        e.preventDefault();
         onClose();
         return;
       }
@@ -488,8 +526,17 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       >
         {/* Title bar (auto-hidden in video fullscreen; hover pill takes over) */}
         {(!isFullscreen || reading) && (
-          <div className="flex items-center justify-between gap-4 px-4 sm:px-5 h-14 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center justify-between gap-4 px-3 sm:px-5 h-14 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <button
+                onClick={handleClose}
+                title="Back to Eclipse Stream"
+                aria-label="Back to Eclipse Stream"
+                className="h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Back</span>
+              </button>
               <h2 className="font-heading text-sm sm:text-base font-bold text-zinc-950 dark:text-white truncate">
                 {currentMedia.title}
               </h2>
@@ -927,16 +974,26 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                 )}
 
                 {embedUrl && (
-                  <a
-                    href={embedUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="Open this source in a new tab"
-                    aria-label="Open this source in a new tab"
-                    className={`${controlCls} px-2 inline-flex items-center justify-center`}
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  <>
+                    <button
+                      onClick={() => setIframeKey((k) => k + 1)}
+                      title="Reload player (use if a source navigated away)"
+                      aria-label="Reload player source"
+                      className={`${controlCls} px-2 inline-flex items-center justify-center cursor-pointer`}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                    <a
+                      href={embedUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Open this source in a new tab"
+                      aria-label="Open this source in a new tab"
+                      className={`${controlCls} px-2 inline-flex items-center justify-center`}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </>
                 )}
               </div>
             </>
