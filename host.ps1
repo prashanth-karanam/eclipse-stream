@@ -9,6 +9,7 @@ try {
   $InstallDir = Join-Path $env:USERPROFILE ".eclipse-stream"
   $DataDir = if ($env:ECLIPSE_DATA_DIR) { $env:ECLIPSE_DATA_DIR } else { Join-Path $env:USERPROFILE ".eclipse-stream-data" }
   $Headless = $env:ECLIPSE_HEADLESS -eq "1"
+  $FastLaunch = $env:ECLIPSE_FAST_LAUNCH -eq "1"
   $BasePort = if ($env:PORT -and ($env:PORT -as [int])) { [int]$env:PORT } else { 3000 }
 
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -71,6 +72,8 @@ try {
       throw "[Eclipse Stream] Failed to clone repository from $RepoUrl."
     }
     $RepoUpdated = $true
+  } elseif ($FastLaunch -and (Test-Path (Join-Path $InstallDir "node_modules\tsx\dist\cli.mjs")) -and (Test-Path (Join-Path $InstallDir "dist\index.html"))) {
+    # Desktop/startup launch skips remote git pull; user applies OTA updates in-app when ready.
   } else {
     Write-Host "[Eclipse Stream] Checking for updates..."
     $headBefore = Get-GitRev "HEAD"
@@ -188,7 +191,7 @@ try {
   if (Test-Path $oldBat) {
     Remove-Item -Force $oldBat -ErrorAction SilentlyContinue
   }
-  $desktopCmd = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; `$p = Join-Path `$env:USERPROFILE '.eclipse-stream\host.ps1'; try { if (Test-Path `$p) { & `$p } else { irm https://raw.githubusercontent.com/prashanth-karanam/eclipse-stream/main/host.ps1 | iex } } catch { Write-Host `$_.Exception.Message -ForegroundColor Red; Read-Host 'Press Enter to exit' }"
+  $desktopCmd = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; `$env:ECLIPSE_FAST_LAUNCH='1'; `$p = Join-Path `$env:USERPROFILE '.eclipse-stream\host.ps1'; try { if (Test-Path `$p) { & `$p } else { irm https://raw.githubusercontent.com/prashanth-karanam/eclipse-stream/main/host.ps1 | iex } } catch { Write-Host `$_.Exception.Message -ForegroundColor Red; Read-Host 'Press Enter to exit' }"
   Set-AppShortcut `
     -ShortcutPath (Join-Path $desktopDir "Eclipse Stream.lnk") `
     -Arguments "-NoLogo -WindowStyle Minimized -ExecutionPolicy Bypass -Command `"$desktopCmd`"" `
@@ -196,7 +199,7 @@ try {
 
   $startupDir = [Environment]::GetFolderPath("Startup")
   if ($startupDir -and (Test-Path $startupDir)) {
-    $startupCmd = "`$env:ECLIPSE_HEADLESS='1'; `$p = Join-Path `$env:USERPROFILE '.eclipse-stream\host.ps1'; if (Test-Path `$p) { try { & `$p } catch {} }"
+    $startupCmd = "`$env:ECLIPSE_HEADLESS='1'; `$env:ECLIPSE_FAST_LAUNCH='1'; `$p = Join-Path `$env:USERPROFILE '.eclipse-stream\host.ps1'; if (Test-Path `$p) { try { & `$p } catch {} }"
     Set-AppShortcut `
       -ShortcutPath (Join-Path $startupDir "Eclipse Stream Server.lnk") `
       -Arguments "-NoLogo -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"$startupCmd`"" `

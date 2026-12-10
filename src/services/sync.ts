@@ -185,3 +185,36 @@ export async function saveLocalState(
     });
   } catch {}
 }
+
+export interface OtaUpdateStatus {
+  supported: boolean;
+  state: 'idle' | 'checking' | 'updating' | 'restarting' | 'error';
+  step: string;
+  currentSha: string;
+  currentMessage: string;
+  latestSha: string;
+  latestMessage: string;
+  latestDate: string;
+  updateAvailable: boolean;
+  checkedAt: string | null;
+  error: string | null;
+}
+
+export async function fetchUpdateStatus(fresh = false): Promise<OtaUpdateStatus | null> {
+  try {
+    const res = await fetch(fresh ? '/api/update/status?fresh=1' : '/api/update/status');
+    if (!res.ok) return null;
+    return (await res.json()) as OtaUpdateStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerOtaUpdate(): Promise<OtaUpdateStatus | null> {
+  const res = await fetch('/api/update/apply', { method: 'POST' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data?.error || 'Could not start update.');
+  }
+  return (await res.json()) as OtaUpdateStatus;
+}

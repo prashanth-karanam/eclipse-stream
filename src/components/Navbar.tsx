@@ -1,6 +1,6 @@
 import React from 'react';
 import { MediaCategory } from '../types/media';
-import { Search, Bookmark, Sun, Moon, Users } from 'lucide-react';
+import { Search, Bookmark, Sun, Moon, Users, Download } from 'lucide-react';
 import { INDIA_LANGUAGES } from '../data/languages';
 
 interface NavbarProps {
@@ -15,6 +15,8 @@ interface NavbarProps {
   onSelectIndiaLanguage: (code: string) => void;
   onOpenSync: () => void;
   syncOn: boolean;
+  onOpenUpdate: () => void;
+  updateAvailable: boolean;
 }
 
 const NAV_ITEMS: { id: MediaCategory; label: string }[] = [
@@ -40,6 +42,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onSelectIndiaLanguage,
   onOpenSync,
   syncOn,
+  onOpenUpdate,
+  updateAvailable,
 }) => {
   return (
     <header className="sticky top-0 z-40 w-full bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800/90 transition-colors">
@@ -124,6 +128,23 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <Users className="w-4 h-4" />
             {syncOn && (
+              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500" />
+            )}
+          </button>
+
+          <button
+            onClick={onOpenUpdate}
+            aria-label="App updates"
+            title={updateAvailable ? 'Update available — click to install' : 'Check for updates'}
+            className={`relative inline-flex items-center justify-center h-9 rounded-lg border transition-colors cursor-pointer ${
+              updateAvailable
+                ? 'px-2.5 gap-1.5 border-emerald-500/60 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold'
+                : 'w-9 border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:border-zinc-300 dark:hover:border-zinc-700'
+            }`}
+          >
+            <Download className="w-4 h-4" />
+            {updateAvailable && <span className="hidden sm:inline">Update</span>}
+            {updateAvailable && (
               <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500" />
             )}
           </button>

@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
+import crypto from 'crypto';
 import { Readable } from 'stream';
 import { gzip } from 'zlib';
 import { spawn } from 'child_process';
@@ -953,13 +954,14 @@ async function startServer() {
   });
 
   // The browser may keep API answers for a short time, so a page that comes
-  // back is drawn at once and the network fills in the rest. Live sync and
-  // device/health endpoints are always fetched fresh so updates are never stale.
+  // back is drawn at once and the network fills in the rest. Live sync,
+  // update status, and device/health endpoints are always fetched fresh.
   app.use((req: Request, res: Response, next) => {
     if (req.method === 'GET' && req.path.startsWith('/api/') && req.path !== '/api/img') {
       if (
         req.path.startsWith('/api/sync') ||
         req.path.startsWith('/api/local-state') ||
+        req.path.startsWith('/api/update') ||
         req.path === '/api/health' ||
         req.path === '/api/network-info'
       ) {
@@ -967,6 +969,8 @@ async function startServer() {
       } else {
         res.setHeader('Cache-Control', 'private, max-age=20, stale-while-revalidate=180');
       }
+    } else if (!req.path.startsWith('/api/')) {
+      res.setHeader('Permissions-Policy', 'fullscreen=*');
     }
     next();
   });
@@ -1851,6 +1855,313 @@ async function startServer() {
     });
   });
 
+  // 4c-iv. On-air (OTA) update check & user-triggered self-update + restart
+  let httpServer: ReturnType<typeof app.listen> | null = null;
+  const hasGitRepo = fs.existsSync(path.join(__dirname, '.git'));
+  const GITHUB_COMMIT_URL =
+    'https://api.github.com/repos/prashanth-karanam/eclipse-stream/commits/main';
+
+  interface OtaUpdateState {
+    supported: boolean;
+    state: 'idle' | 'checking' | 'updating' | 'restarting' | 'error';
+    step: string;
+    currentSha: string;
+    currentMessage: string;
+    latestSha: string;
+    latestMessage: string;
+    latestDate: string;
+    updateAvailable: boolean;
+    checkedAt: string | null;
+    error: string | null;
+  }
+
+  const updateState: OtaUpdateState = {
+    supported: hasGitRepo,
+    state: 'idle',
+    step: '',
+    currentSha: '',
+    currentMessage: '',
+    latestSha: '',
+    latestMessage: '',
+    latestDate: '',
+    updateAvailable: false,
+    checkedAt: null,
+    error: null,
+  };
+
+  let lastUpdateCheckMs = 0;
+  let updateCheckPromise: Promise<OtaUpdateState> | null = null;
+
+  const runCmd = (
+    cmd: string,
+    args: string[],
+    timeoutMs = 120000
+  ): Promise<{ code: number; stdout: string; stderr: string }> =>
+    new Promise((resolve) => {
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      const done = (code: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() });
+      };
+
+      const isWinNpm = process.platform === 'win32' && cmd === 'npm';
+      const proc = spawn(isWinNpm ? 'cmd.exe' : cmd, isWinNpm ? ['/c', 'npm', ...args] : args, {
+        cwd: __dirname,
+        windowsHide: true,
+        env: process.env,
+      });
+
+      const timer = setTimeout(() => {
+        try {
+          proc.kill('SIGTERM');
+        } catch {}
+        done(1);
+      }, timeoutMs);
+
+      proc.stdout?.on('data', (d) => {
+        stdout += String(d);
+      });
+      proc.stderr?.on('data', (d) => {
+        stderr += String(d);
+      });
+      proc.on('error', (err) => {
+        stderr += String(err);
+        done(1);
+      });
+      proc.on('close', (code) => done(typeof code === 'number' ? code : 1));
+    });
+
+  const sha256File = (filePath: string): string => {
+    try {
+      return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+    } catch {
+      return '';
+    }
+  };
+
+  const refreshLocalGitInfo = async () => {
+    if (!hasGitRepo) return;
+    const sha = await runCmd('git', ['rev-parse', 'HEAD'], 5000);
+    if (sha.code === 0 && sha.stdout) updateState.currentSha = sha.stdout;
+    const msg = await runCmd('git', ['log', '-1', '--pretty=%s'], 5000);
+    if (msg.code === 0 && msg.stdout) updateState.currentMessage = msg.stdout;
+  };
+
+  const checkRemoteUpdate = async (forceFresh = false): Promise<OtaUpdateState> => {
+    if (!hasGitRepo) return updateState;
+    if (updateState.state === 'updating' || updateState.state === 'restarting') {
+      return updateState;
+    }
+    const now = Date.now();
+    if (!forceFresh && lastUpdateCheckMs > 0 && now - lastUpdateCheckMs < 60000) {
+      return updateState;
+    }
+    if (updateCheckPromise) return updateCheckPromise;
+
+    updateCheckPromise = (async () => {
+      await refreshLocalGitInfo();
+      const prevState = updateState.state === 'error' ? 'idle' : updateState.state;
+      updateState.state = 'checking';
+      updateState.error = null;
+
+      try {
+        const remote = await fetchJsonRaw(
+          GITHUB_COMMIT_URL,
+          { headers: { Accept: 'application/vnd.github+json' } },
+          6000
+        );
+        if (remote && typeof remote.sha === 'string' && remote.sha) {
+          updateState.latestSha = remote.sha.trim();
+          updateState.latestMessage = String(remote.commit?.message || '')
+            .split('\n')[0]
+            .trim();
+          updateState.latestDate = String(remote.commit?.committer?.date || '');
+        } else {
+          const ls = await runCmd('git', ['ls-remote', 'origin', 'refs/heads/main'], 8000);
+          if (ls.code === 0 && ls.stdout) {
+            const sha = ls.stdout.split(/\s+/)[0]?.trim() || '';
+            if (sha) updateState.latestSha = sha;
+          }
+        }
+        updateState.checkedAt = new Date().toISOString();
+        lastUpdateCheckMs = Date.now();
+        updateState.updateAvailable = Boolean(
+          updateState.currentSha &&
+            updateState.latestSha &&
+            updateState.currentSha !== updateState.latestSha
+        );
+        updateState.state = prevState;
+      } catch {
+        updateState.state = prevState;
+      } finally {
+        updateCheckPromise = null;
+      }
+      return updateState;
+    })();
+
+    return updateCheckPromise;
+  };
+
+  const spawnReplacementServer = () => {
+    const runtimeDir = path.join(os.homedir(), '.eclipse-stream-data');
+    try {
+      fs.mkdirSync(runtimeDir, { recursive: true });
+    } catch {}
+    const outLog = path.join(runtimeDir, 'server.out.log');
+    const errLog = path.join(runtimeDir, 'server.err.log');
+    const pidFile = path.join(runtimeDir, 'server.pid');
+
+    let stdio: any = 'ignore';
+    try {
+      const outFd = fs.openSync(outLog, 'a');
+      const errFd = fs.openSync(errLog, 'a');
+      stdio = ['ignore', outFd, errFd];
+    } catch {}
+
+    const tsxCli = path.join(__dirname, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const serverEntry = path.join(__dirname, 'server.ts');
+    const child = spawn(process.execPath, [tsxCli, serverEntry], {
+      cwd: __dirname,
+      detached: true,
+      windowsHide: true,
+      stdio,
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        PORT: String(PORT),
+        HOST: process.env.HOST || '0.0.0.0',
+      },
+    });
+
+    if (child.pid) {
+      try {
+        fs.writeFileSync(pidFile, String(child.pid), 'utf8');
+      } catch {}
+    }
+    child.unref();
+  };
+
+  const runOtaUpdate = async () => {
+    await refreshLocalGitInfo();
+    const prevSha = updateState.currentSha;
+    const prevPkgHash = sha256File(path.join(__dirname, 'package.json'));
+
+    try {
+      updateState.state = 'updating';
+      updateState.error = null;
+      updateState.step = 'Downloading latest version...';
+
+      const fetchRes = await runCmd('git', ['fetch', '--depth', '1', 'origin', 'main'], 60000);
+      if (fetchRes.code !== 0) {
+        throw new Error(fetchRes.stderr || 'Could not reach GitHub to fetch updates.');
+      }
+
+      const resetRes = await runCmd('git', ['reset', '--hard', 'origin/main'], 20000);
+      if (resetRes.code !== 0) {
+        throw new Error(resetRes.stderr || 'Could not apply git update.');
+      }
+
+      const nextPkgHash = sha256File(path.join(__dirname, 'package.json'));
+      const tsxPath = path.join(__dirname, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+      const vitePath = path.join(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
+
+      if (prevPkgHash !== nextPkgHash || !fs.existsSync(tsxPath) || !fs.existsSync(vitePath)) {
+        updateState.step = 'Installing updated dependencies...';
+        const npmRes = await runCmd(
+          'npm',
+          ['install', '--no-audit', '--no-fund', '--no-package-lock'],
+          180000
+        );
+        if (npmRes.code !== 0 || !fs.existsSync(tsxPath)) {
+          throw new Error(npmRes.stderr || 'Dependency installation failed.');
+        }
+        try {
+          fs.writeFileSync(
+            path.join(__dirname, 'node_modules', '.eclipse-install-hash'),
+            nextPkgHash,
+            'utf8'
+          );
+        } catch {}
+      }
+
+      updateState.step = 'Building updated app...';
+      const buildRes = await runCmd(process.execPath, [vitePath, 'build'], 120000);
+      if (buildRes.code !== 0) {
+        throw new Error(buildRes.stderr || 'App bundle build failed.');
+      }
+
+      await refreshLocalGitInfo();
+      if (updateState.currentSha) {
+        try {
+          fs.writeFileSync(
+            path.join(__dirname, 'dist', '.eclipse-build-sha'),
+            updateState.currentSha,
+            'utf8'
+          );
+        } catch {}
+      }
+
+      updateState.latestSha = updateState.currentSha;
+      updateState.updateAvailable = false;
+      updateState.state = 'restarting';
+      updateState.step = 'Restarting Eclipse Stream...';
+
+      setTimeout(() => {
+        let handedOff = false;
+        const finishRestart = () => {
+          if (handedOff) return;
+          handedOff = true;
+          try {
+            spawnReplacementServer();
+          } catch (err) {
+            console.error('[OTA] Restart spawn failed:', err);
+          }
+          process.exit(0);
+        };
+        try {
+          (httpServer as any)?.closeAllConnections?.();
+          if (httpServer) {
+            httpServer.close(finishRestart);
+            setTimeout(finishRestart, 1500).unref();
+          } else {
+            finishRestart();
+          }
+        } catch {
+          finishRestart();
+        }
+      }, 500);
+    } catch (err: any) {
+      if (prevSha) {
+        await runCmd('git', ['reset', '--hard', prevSha], 15000);
+        await refreshLocalGitInfo();
+      }
+      updateState.state = 'error';
+      updateState.step = '';
+      updateState.error = err?.message ? String(err.message) : 'Update failed.';
+    }
+  };
+
+  app.get('/api/update/status', async (req: Request, res: Response) => {
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+    const data = await checkRemoteUpdate(fresh);
+    return res.json(data);
+  });
+
+  app.post('/api/update/apply', (_req: Request, res: Response) => {
+    if (!hasGitRepo) {
+      return res.status(400).json({ error: 'OTA updates require a git-managed install.' });
+    }
+    if (updateState.state === 'updating' || updateState.state === 'restarting') {
+      return res.status(202).json({ started: true, ...updateState });
+    }
+    void runOtaUpdate();
+    return res.status(202).json({ started: true, ...updateState });
+  });
+
   // 4d. Video download: find a stream, then remux it to one .mp4 file
   const DL_UA = PROBE_UA;
   const DL_EMBEDS = [
@@ -2295,7 +2606,7 @@ async function startServer() {
   }
 
   const HOST = process.env.HOST || '0.0.0.0';
-  const server = app.listen(PORT, HOST, () => {
+  httpServer = app.listen(PORT, HOST, () => {
     console.log(`[Eclipse Stream] Server running at http://127.0.0.1:${PORT}`);
     const lanUrls = getLanUrls(PORT);
     for (const url of lanUrls) {
@@ -2305,7 +2616,7 @@ async function startServer() {
   });
 
   const shutdown = () => {
-    server.close(() => process.exit(0));
+    httpServer?.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   };
   process.on('SIGINT', shutdown);

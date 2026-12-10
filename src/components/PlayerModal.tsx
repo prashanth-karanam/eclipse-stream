@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { MediaItem, ManhwaChapter } from '../types/media';
 import {
   buildEmbedUrl,
@@ -10,11 +10,12 @@ import {
 } from '../services/api';
 import {
   X,
+  Maximize,
+  Minimize,
   Maximize2,
   Minimize2,
   ChevronLeft,
   ChevronRight,
-  Check,
   Loader2,
   AlignJustify,
   Square,
@@ -72,8 +73,15 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [episode, setEpisode] = useState<number>(initialEpisode);
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [sourceHealth, setSourceHealth] = useState<Record<string, boolean> | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
   const [isTheater, setIsTheater] = useState<boolean>(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState<boolean>(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState<boolean>(false);
+  const [showFsControls, setShowFsControls] = useState<boolean>(true);
+  const fsHideTimerRef = useRef<number | null>(null);
   const [sandboxedPage, setSandboxedPage] = useState<boolean>(false);
+
+  const isFullscreen = isNativeFullscreen || isPseudoFullscreen;
 
   useEffect(() => {
     setSandboxedPage(isSandboxedFrame());
@@ -88,9 +96,104 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [downloadNote, setDownloadNote] = useState<string>('');
   const [currentPageIdx, setCurrentPageIdx] = useState<number>(0);
 
+  const getFullscreenEl = (): Element | null =>
+    document.fullscreenElement ||
+    (document as unknown as { webkitFullscreenElement?: Element | null }).webkitFullscreenElement ||
+    null;
+
+  const toggleFullscreen = useCallback(async () => {
+    if (getFullscreenEl()) {
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if ((document as unknown as { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen) {
+          await (document as unknown as { webkitExitFullscreen: () => Promise<void> }).webkitExitFullscreen();
+        }
+      } catch {}
+      setIsNativeFullscreen(false);
+      setIsPseudoFullscreen(false);
+      return;
+    }
+
+    if (isPseudoFullscreen) {
+      setIsPseudoFullscreen(false);
+      return;
+    }
+
+    const el = modalRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> })
+      | null;
+    if (!el) return;
+
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen();
+        setIsNativeFullscreen(true);
+        return;
+      }
+      if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        setIsNativeFullscreen(true);
+        return;
+      }
+    } catch {
+      // Browser or parent frame blocked native fullscreen; fall back to full-viewport mode.
+    }
+    setIsPseudoFullscreen(true);
+  }, [isPseudoFullscreen]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const active = Boolean(getFullscreenEl());
+      setIsNativeFullscreen(active);
+      if (active) setIsPseudoFullscreen(false);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
+
+  const revealFsControls = useCallback(() => {
+    setShowFsControls(true);
+    if (fsHideTimerRef.current) window.clearTimeout(fsHideTimerRef.current);
+    fsHideTimerRef.current = window.setTimeout(() => {
+      setShowFsControls(false);
+    }, 2500);
+  }, []);
+
+  useEffect(() => {
+    if (!isFullscreen) {
+      setShowFsControls(true);
+      if (fsHideTimerRef.current) window.clearTimeout(fsHideTimerRef.current);
+      return;
+    }
+    revealFsControls();
+    return () => {
+      if (fsHideTimerRef.current) window.clearTimeout(fsHideTimerRef.current);
+    };
+  }, [isFullscreen, revealFsControls]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      const target = e.target as HTMLElement | null;
+      const inInput = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+
+      if (e.key === 'Escape') {
+        if (getFullscreenEl()) return;
+        if (isPseudoFullscreen) {
+          setIsPseudoFullscreen(false);
+          return;
+        }
+        onClose();
+        return;
+      }
+
+      if (!inInput && e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        toggleFullscreen();
+      }
     };
     window.addEventListener('keydown', onKey);
     document.body.style.overflow = 'hidden';
@@ -98,7 +201,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = '';
     };
-  }, [onClose]);
+  }, [onClose, isPseudoFullscreen, toggleFullscreen]);
 
   const isReading = (item: MediaItem | null) =>
     item?.category === 'manhwa' || item?.category === 'manga' || item?.type === 'manga';
@@ -353,54 +456,134 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     onUpdateProgress?.(currentMedia.id, progress, reading ? undefined : season);
   };
 
+  const handleClose = useCallback(async () => {
+    if (getFullscreenEl() && document.exitFullscreen) {
+      try {
+        await document.exitFullscreen();
+      } catch {}
+    }
+    setIsPseudoFullscreen(false);
+    onClose();
+  }, [onClose]);
+
   const widthClass =
     readerWidth === 'compact' ? 'max-w-xl' : readerWidth === 'wide' ? 'max-w-5xl' : 'max-w-3xl';
 
+  const isEdgeToEdge = isFullscreen || isTheater;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4">
+    <div
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm ${
+        isEdgeToEdge ? 'p-0' : 'p-2 sm:p-4'
+      }`}
+    >
       <div
-        className={`relative flex flex-col bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden w-full transition-all duration-200 ${
-          isTheater ? 'max-w-[96vw] h-[95vh]' : 'max-w-6xl h-[90vh]'
+        ref={modalRef}
+        onMouseMove={isFullscreen && !reading ? revealFsControls : undefined}
+        className={`relative flex flex-col bg-white dark:bg-zinc-950 overflow-hidden w-full min-h-0 transition-all duration-200 ${
+          isEdgeToEdge
+            ? 'max-w-none w-screen h-dvh rounded-none border-0 shadow-none'
+            : 'max-w-6xl h-[90vh] border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl'
         }`}
       >
-        {/* Title bar */}
-        <div className="flex items-center justify-between gap-4 px-4 sm:px-5 h-14 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <h2 className="font-heading text-sm sm:text-base font-bold text-zinc-950 dark:text-white truncate">
-              {currentMedia.title}
-            </h2>
-            {isEpisodic && (
-              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 shrink-0">
-                S{season} · E{episode}
-              </span>
-            )}
-            {reading && activeChapter && (
-              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 shrink-0">
-                Ch. {activeChapter.chapter}
-              </span>
-            )}
-          </div>
+        {/* Title bar (auto-hidden in video fullscreen; hover pill takes over) */}
+        {(!isFullscreen || reading) && (
+          <div className="flex items-center justify-between gap-4 px-4 sm:px-5 h-14 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <h2 className="font-heading text-sm sm:text-base font-bold text-zinc-950 dark:text-white truncate">
+                {currentMedia.title}
+              </h2>
+              {isEpisodic && (
+                <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 shrink-0">
+                  S{season} · E{episode}
+                </span>
+              )}
+              {reading && activeChapter && (
+                <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 shrink-0">
+                  Ch. {activeChapter.chapter}
+                </span>
+              )}
+            </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              onClick={() => setIsTheater((t) => !t)}
-              aria-label={isTheater ? 'Exit theater mode' : 'Enter theater mode'}
-              className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors cursor-pointer"
-            >
-              {isTheater ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            </button>
-            <button
-              onClick={onClose}
-              aria-label="Close player"
-              className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() => setIsTheater((t) => !t)}
+                title={isTheater ? 'Windowed size' : 'Expand to window'}
+                aria-label={isTheater ? 'Exit theater mode' : 'Enter theater mode'}
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors cursor-pointer"
+              >
+                {isTheater ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+              <button
+                onClick={toggleFullscreen}
+                title={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors cursor-pointer"
+              >
+                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+              </button>
+              <button
+                onClick={handleClose}
+                aria-label="Close player"
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Viewport */}
-        <div className="relative flex-1 bg-zinc-950 overflow-hidden flex flex-col">
+        <div className="relative flex-1 min-h-0 min-w-0 bg-zinc-950 overflow-hidden flex flex-col">
+          {/* Floating fullscreen pill for video mode */}
+          {isFullscreen && !reading && (
+            <div
+              className={`absolute top-3 right-3 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-zinc-950/75 text-white border border-white/15 backdrop-blur-md transition-opacity duration-200 ${
+                showFsControls ? 'opacity-95' : 'opacity-25 hover:opacity-100'
+              }`}
+            >
+              {isEpisodic && (
+                <>
+                  <button
+                    onClick={() => changeEpisode(episode - 1)}
+                    disabled={episode <= 1}
+                    aria-label="Previous episode"
+                    className="p-1 rounded-full hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono text-[11px] px-1">
+                    S{season}·E{episode}
+                  </span>
+                  <button
+                    onClick={() => changeEpisode(episode + 1)}
+                    disabled={episode >= episodeCount}
+                    aria-label="Next episode"
+                    className="p-1 rounded-full hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+              <button
+                onClick={toggleFullscreen}
+                title="Exit fullscreen (F / Esc)"
+                aria-label="Exit fullscreen"
+                className="p-1 rounded-full hover:bg-white/15 cursor-pointer"
+              >
+                <Minimize className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={handleClose}
+                title="Close player"
+                aria-label="Close player"
+                className="p-1 rounded-full hover:bg-white/15 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {!reading &&
             (loadingMedia && !embedUrl ? (
               <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 gap-3">
@@ -411,13 +594,16 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               <iframe
                 key={`${selectedServer}-${season}-${episode}-${iframeKey}`}
                 src={embedUrl}
-                className="w-full h-full border-0 bg-black"
+                className="w-full h-full flex-1 border-0 bg-black"
                 referrerPolicy="no-referrer"
-                // No allow-popups and no top-navigation: the player cannot open
-                // a tab or replace our page. A sandbox is not used, because the
-                // players refuse to run inside one.
-                allow="autoplay; fullscreen; picture-in-picture; encrypted-media; accelerometer; gyroscope"
+                // Wildcard fullscreen delegation lets nested CDN players inside
+                // cross-origin embeds enter native fullscreen cleanly.
+                allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *; accelerometer *; gyroscope *"
                 allowFullScreen
+                {...({ webkitallowfullscreen: 'true', mozallowfullscreen: 'true' } as Record<
+                  string,
+                  string
+                >)}
                 title={`${currentMedia.title} stream`}
               />
             ) : (
@@ -430,7 +616,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             ))}
 
           {reading && (
-            <div className="flex-1 overflow-y-auto bg-zinc-100 dark:bg-zinc-950">
+            <div className="flex-1 min-h-0 overflow-y-auto bg-zinc-100 dark:bg-zinc-950">
               {loadingMedia || loadingPages ? (
                 <div className="h-full flex flex-col items-center justify-center text-zinc-500 dark:text-zinc-400 gap-3 py-20">
                   <Loader2 className="w-6 h-6 animate-spin" />
@@ -481,16 +667,16 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="h-full flex flex-col items-center justify-between p-4">
-                  <div className="flex-1 flex items-center justify-center w-full overflow-auto">
+                <div className="h-full min-h-0 flex flex-col items-center justify-between p-2 sm:p-4">
+                  <div className="flex-1 min-h-0 flex items-center justify-center w-full overflow-hidden">
                     <img
                       src={pages[currentPageIdx]}
                       alt={`Page ${currentPageIdx + 1}`}
                       onClick={() => setCurrentPageIdx((i) => Math.min(pages.length - 1, i + 1))}
-                      className="max-h-[72vh] w-auto object-contain cursor-pointer"
+                      className="max-h-full max-w-full w-auto h-auto object-contain cursor-pointer"
                     />
                   </div>
-                  <div className="pt-3 flex items-center gap-3">
+                  <div className="pt-3 flex items-center gap-3 shrink-0">
                     <button
                       onClick={() => setCurrentPageIdx((i) => Math.max(0, i - 1))}
                       disabled={currentPageIdx <= 0}
@@ -515,8 +701,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           )}
         </div>
 
-        {/* Control bar */}
-        <div className="px-3 sm:px-4 py-2.5 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center gap-2 shrink-0">
+        {/* Control bar (auto-hidden in video fullscreen) */}
+        {(!isFullscreen || reading) && (
+          <div className="px-3 sm:px-4 py-2.5 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center gap-2 shrink-0">
           {reading ? (
             <>
               <div className="flex items-center gap-1.5 min-w-0">
@@ -754,7 +941,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               </div>
             </>
           )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

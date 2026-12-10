@@ -23,10 +23,13 @@ import {
   setMemberName as saveMemberName,
   fetchLocalState,
   saveLocalState,
+  fetchUpdateStatus,
+  OtaUpdateStatus,
   LeaderboardEntry,
   SyncMemberInput,
 } from './services/sync';
 import { SyncPanel } from './components/SyncPanel';
+import { UpdateModal } from './components/UpdateModal';
 import { Navbar } from './components/Navbar';
 import { HeroZone } from './components/HeroZone';
 import { InfinityMatrix } from './components/InfinityMatrix';
@@ -88,6 +91,8 @@ export default function App() {
   const [memberName, setMemberNameState] = useState<string>(() => getMemberName());
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [leaderboardBusy, setLeaderboardBusy] = useState<boolean>(false);
+  const [isUpdateOpen, setIsUpdateOpen] = useState<boolean>(false);
+  const [updateStatus, setUpdateStatus] = useState<OtaUpdateStatus | null>(null);
   const syncHoldRef = React.useRef<boolean>(false);
   const syncTimerRef = React.useRef<number | null>(null);
   const localHydratedRef = React.useRef<boolean>(false);
@@ -122,6 +127,23 @@ export default function App() {
       },
     };
   }, [watchlist, theme, syncCode, memberName, memberId, stats]);
+
+  // Quietly check for on-air app updates without interrupting playback or forcing restarts
+  useEffect(() => {
+    let active = true;
+    const check = () => {
+      fetchUpdateStatus(false).then((st) => {
+        if (active && st) setUpdateStatus(st);
+      });
+    };
+    const initial = window.setTimeout(check, 2000);
+    const periodic = window.setInterval(check, 30 * 60 * 1000);
+    return () => {
+      active = false;
+      window.clearTimeout(initial);
+      window.clearInterval(periodic);
+    };
+  }, []);
 
   // Global Cmd+K / Ctrl+K search shortcut
   useEffect(() => {
@@ -568,6 +590,8 @@ export default function App() {
         onSelectIndiaLanguage={setIndiaLanguage}
         onOpenSync={() => setIsSyncOpen(true)}
         syncOn={Boolean(syncCode)}
+        onOpenUpdate={() => setIsUpdateOpen(true)}
+        updateAvailable={Boolean(updateStatus?.updateAvailable)}
       />
 
       <main className="flex-1 pb-16">
@@ -688,6 +712,13 @@ export default function App() {
         onSyncNow={handleSyncNow}
         onStop={handleStopSync}
         onRefreshLeaderboard={loadLeaderboard}
+      />
+
+      <UpdateModal
+        isOpen={isUpdateOpen}
+        onClose={() => setIsUpdateOpen(false)}
+        status={updateStatus}
+        onStatusChange={setUpdateStatus}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

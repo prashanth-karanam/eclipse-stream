@@ -19,6 +19,8 @@ embed sources.
 
 This installs/updates `~/.eclipse-stream`, builds the app, starts a persistent background sync server (accessible locally and on your Wi-Fi network), creates the **Eclipse Stream** Desktop app shortcut with logo, keeps local sync running across reboots, and opens Eclipse Stream in standalone app mode.
 
+After the initial install, launching from the Desktop shortcut starts instantly and checks for updates quietly in-app — click the **Update** button in the top bar whenever you choose to apply an on-air update and relaunch.
+
 To stop the background server on Windows:
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.eclipse-stream\stop.ps1"

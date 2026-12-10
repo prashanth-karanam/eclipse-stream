@@ -32,6 +32,8 @@ if [ ! -d "${INSTALL_DIR}" ]; then
   echo "[Eclipse Stream] Cloning Eclipse Stream..."
   git clone --depth 1 --single-branch --branch main "${REPO_URL}" "${INSTALL_DIR}"
   REPO_UPDATED=1
+elif [ "${ECLIPSE_FAST_LAUNCH:-0}" = "1" ] && [ -f "${INSTALL_DIR}/node_modules/tsx/dist/cli.mjs" ] && [ -f "${INSTALL_DIR}/dist/index.html" ]; then
+  :
 else
   echo "[Eclipse Stream] Checking for updates..."
   HEAD_BEFORE="$(git -C "${INSTALL_DIR}" rev-parse HEAD 2>/dev/null || true)"
