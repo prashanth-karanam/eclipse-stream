@@ -50,3 +50,6 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.eclipse-stream\stop.
   inside a cross-origin or sandboxed preview frame.
 - Video sources are third-party sites. If one source shows no video, use the
   "Source" selector or the "Open Tab" button in the player.
+- If **every** video source shows "no video found" on a particular Wi-Fi/ISP
+  (common on networks that DNS-block TMDB or streaming embed domains), enable
+  **Secure DNS (1.1.1.1 / 8.8.8.8)** in Chrome/Edge settings or use Cloudflare WARP.

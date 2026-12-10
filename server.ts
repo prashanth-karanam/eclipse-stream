@@ -5,6 +5,10 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
+import dns from 'dns';
+
+// Avoid broken IPv6 timeouts on dual-stack Windows ISPs when reaching TMDB/embed hosts.
+dns.setDefaultResultOrder('ipv4first');
 import { Readable } from 'stream';
 import { gzip } from 'zlib';
 import { spawn } from 'child_process';
@@ -156,17 +160,19 @@ async function readPageHead(res: globalThis.Response, maxBytes = 120000): Promis
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** A source is usable only when it answers, does not block framing and has the title. */
+/** A source is usable unless it explicitly blocks framing, 404s, or shows empty/ad markers. */
 async function isSourceFrameable(url: string): Promise<boolean> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const timer = setTimeout(() => controller.abort(), 7000);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       redirect: 'follow',
       headers: { 'User-Agent': PROBE_UA, Accept: 'text/html' },
     });
-    if (!res.ok) return false;
+    if (res.status === 404 || res.status === 410 || res.status >= 500) return false;
+    // Some hosts return 403/429 to Node fetch (bot protection) yet play fine inside an iframe.
+    if (!res.ok) return true;
     const xfo = (res.headers.get('x-frame-options') || '').toLowerCase();
     if (xfo.includes('deny') || xfo.includes('sameorigin')) return false;
     const csp = (res.headers.get('content-security-policy') || '').toLowerCase();

@@ -924,6 +924,16 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                     Subtitles: use the CC button inside the player.
                   </span>
                 )}
+                {sourceHealth !== null &&
+                  Object.keys(sourceHealth).length > 0 &&
+                  Object.values(sourceHealth).every((ok) => ok === false) && (
+                    <span
+                      title="Your ISP or DNS may be blocking video embed domains. Enable Secure DNS (1.1.1.1 / 8.8.8.8) in your browser or use Cloudflare WARP."
+                      className="text-[11px] text-amber-600 dark:text-amber-400"
+                    >
+                      Sources blocked on this network — enable browser Secure DNS (1.1.1.1) or WARP
+                    </span>
+                  )}
                 {sourceHealth === null && (
                   <span className="text-[11px] text-zinc-500 dark:text-zinc-400">Checking sources...</span>
                 )}

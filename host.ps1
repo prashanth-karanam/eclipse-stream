@@ -355,16 +355,35 @@ try {
   function Open-EclipseAppWindow {
     param([int]$Port)
     $url = "http://127.0.0.1:$Port"
-    $browserCandidates = @(
-      (Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge.exe"),
-      (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe"),
+    $chromePaths = @(
       (Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"),
       (Join-Path ${env:ProgramFiles(x86)} "Google\Chrome\Application\chrome.exe"),
-      (Join-Path $env:LocalAppData "Google\Chrome\Application\chrome.exe"),
+      (Join-Path $env:LocalAppData "Google\Chrome\Application\chrome.exe")
+    )
+    $bravePaths = @(
       (Join-Path $env:ProgramFiles "BraveSoftware\Brave-Browser\Application\brave.exe"),
+      (Join-Path ${env:ProgramFiles(x86)} "BraveSoftware\Brave-Browser\Application\brave.exe"),
       (Join-Path $env:LocalAppData "BraveSoftware\Brave-Browser\Application\brave.exe")
     )
-    foreach ($name in @("msedge", "chrome", "brave")) {
+    $edgePaths = @(
+      (Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge.exe"),
+      (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe")
+    )
+
+    $defaultProgId = ""
+    try {
+      $defaultProgId = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice" -ErrorAction SilentlyContinue).ProgId
+    } catch {}
+
+    $browserCandidates = @()
+    if ($defaultProgId -match "MSEdge") {
+      $browserCandidates += $edgePaths + $chromePaths + $bravePaths
+    } elseif ($defaultProgId -match "Brave") {
+      $browserCandidates += $bravePaths + $chromePaths + $edgePaths
+    } else {
+      $browserCandidates += $chromePaths + $bravePaths + $edgePaths
+    }
+    foreach ($name in @("chrome", "brave", "msedge")) {
       $cmd = Get-Command $name -ErrorAction SilentlyContinue
       if ($cmd -and $cmd.Source) { $browserCandidates += $cmd.Source }
     }
