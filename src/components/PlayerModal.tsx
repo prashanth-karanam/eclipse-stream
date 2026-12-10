@@ -12,6 +12,7 @@ import {
   X,
   ArrowLeft,
   RotateCcw,
+  RefreshCw,
   Maximize,
   Minimize,
   Maximize2,
@@ -980,6 +981,24 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                     className={`${controlCls} px-2 inline-flex items-center justify-center`}
                   >
                     <Download className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {visibleServers.length > 1 && (
+                  <button
+                    onClick={() => {
+                      const idx = visibleServers.findIndex((s) => s.id === selectedServer);
+                      const next = visibleServers[(idx + 1) % visibleServers.length];
+                      if (next) {
+                        setChosenServer(next.id);
+                        setIframeKey((k) => k + 1);
+                      }
+                    }}
+                    title="Try next video source"
+                    className={`${controlCls} px-2.5 inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 cursor-pointer`}
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span className="hidden sm:inline">Next source</span>
                   </button>
                 )}
 

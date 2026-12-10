@@ -21,6 +21,8 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const TMDB_API_KEY = process.env.TMDB_API_KEY || '15d2ea6d0dc1d476efbca3eba2b9bbfb';
 const TMDB_BASE = 'https://api.themoviedb.org/3';
+const TMDB_ALT_BASE = 'https://api.tmdb.org/3';
+let activeTmdbBase = TMDB_BASE;
 const TMDB_IMG_W500 = 'https://image.tmdb.org/t/p/w500';
 const TMDB_IMG_W185 = 'https://image.tmdb.org/t/p/w185';
 const TMDB_IMG_ORIG = 'https://image.tmdb.org/t/p/original';
@@ -82,7 +84,7 @@ async function fetchJson(url: string, init?: RequestInit, timeoutMs = 8000): Pro
   return once(key, () => fetchJsonRaw(url, init, timeoutMs));
 }
 
-async function fetchJsonRaw(url: string, init?: RequestInit, timeoutMs = 8000): Promise<any> {
+async function fetchJsonOnce(url: string, init?: RequestInit, timeoutMs = 8000): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -102,6 +104,23 @@ async function fetchJsonRaw(url: string, init?: RequestInit, timeoutMs = 8000): 
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchJsonRaw(url: string, init?: RequestInit, timeoutMs = 8000): Promise<any> {
+  const isTmdb = url.startsWith(TMDB_BASE);
+  const primaryUrl = isTmdb ? url.replace(TMDB_BASE, activeTmdbBase) : url;
+  const primary = await fetchJsonOnce(primaryUrl, init, timeoutMs);
+  if (primary !== null) return primary;
+
+  if (isTmdb) {
+    const altBase = activeTmdbBase === TMDB_BASE ? TMDB_ALT_BASE : TMDB_BASE;
+    const fallback = await fetchJsonOnce(url.replace(TMDB_BASE, altBase), init, timeoutMs);
+    if (fallback !== null) {
+      activeTmdbBase = altBase;
+      return fallback;
+    }
+  }
+  return null;
 }
 
 const MANGAPILL = 'https://mangapill.com';
