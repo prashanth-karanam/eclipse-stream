@@ -3,22 +3,77 @@ set -euo pipefail
 
 REPO_URL="https://github.com/prashanth-karanam/eclipse-stream.git"
 INSTALL_DIR="${HOME}/.eclipse-stream"
+TOOLS_DIR="${HOME}/.eclipse-stream-tools"
 DATA_DIR="${ECLIPSE_DATA_DIR:-${HOME}/.eclipse-stream-data}"
 BASE_PORT="${PORT:-3000}"
 
 mkdir -p "${DATA_DIR}"
 
-for cmd in git node npm; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "[Eclipse Stream] Error: '$cmd' is required (Node.js 20+ and Git)." >&2
+if [ -d "${TOOLS_DIR}/node/bin" ]; then
+  export PATH="${TOOLS_DIR}/node/bin:${PATH}"
+fi
+
+if ! command -v git >/dev/null 2>&1; then
+  echo "[Eclipse Stream] Git not found; attempting automatic install..."
+  if command -v brew >/dev/null 2>&1; then
+    brew install git
+  elif command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update && sudo apt-get install -y git curl
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y git curl
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -Sy --noconfirm git curl
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache git curl bash
+  fi
+  if ! command -v git >/dev/null 2>&1; then
+    echo "[Eclipse Stream] Error: could not install 'git' automatically. Please install Git and retry." >&2
     exit 1
   fi
-done
+fi
 
-NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
-if [ "${NODE_MAJOR}" -lt 20 ]; then
-  echo "[Eclipse Stream] Error: Node.js 20+ is required (found v${NODE_MAJOR})." >&2
-  exit 1
+NEED_NODE=1
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+  NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]" 2>/dev/null || echo 0)"
+  if [ "${NODE_MAJOR}" -ge 20 ]; then
+    NEED_NODE=0
+  fi
+fi
+
+if [ "${NEED_NODE}" -eq 1 ]; then
+  echo "[Eclipse Stream] Node.js 20+ not found; downloading portable Node.js LTS..."
+  OS_NAME="$(uname -s)"
+  ARCH_NAME="$(uname -m)"
+  case "${OS_NAME}" in
+    Darwin) OS_TAG="darwin" ;;
+    Linux)  OS_TAG="linux" ;;
+    *) echo "[Eclipse Stream] Error: unsupported OS '${OS_NAME}'. Install Node.js 20+ manually." >&2; exit 1 ;;
+  esac
+  case "${ARCH_NAME}" in
+    x86_64|amd64) ARCH_TAG="x64" ;;
+    arm64|aarch64) ARCH_TAG="arm64" ;;
+    *) echo "[Eclipse Stream] Error: unsupported CPU arch '${ARCH_NAME}'. Install Node.js 20+ manually." >&2; exit 1 ;;
+  esac
+
+  NODE_VER="$(curl -fsSL https://nodejs.org/dist/index.json | grep -oE '"version":"v2[24]\.[0-9]+\.[0-9]+"' | head -n 1 | cut -d'"' -f4)"
+  if [ -z "${NODE_VER}" ]; then
+    NODE_VER="$(curl -fsSL https://nodejs.org/dist/index.json | grep -oE '"version":"v2[0-9]\.[0-9]+\.[0-9]+"' | head -n 1 | cut -d'"' -f4)"
+  fi
+  if [ -z "${NODE_VER}" ]; then
+    echo "[Eclipse Stream] Error: could not determine Node.js LTS download URL." >&2
+    exit 1
+  fi
+
+  mkdir -p "${TOOLS_DIR}"
+  TMP_TGZ="$(mktemp)"
+  curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-${OS_TAG}-${ARCH_TAG}.tar.gz" -o "${TMP_TGZ}"
+  rm -rf "${TOOLS_DIR}/node-tmp" "${TOOLS_DIR}/node"
+  mkdir -p "${TOOLS_DIR}/node-tmp"
+  tar -xzf "${TMP_TGZ}" -C "${TOOLS_DIR}/node-tmp"
+  rm -f "${TMP_TGZ}"
+  mv "${TOOLS_DIR}/node-tmp/node-${NODE_VER}-${OS_TAG}-${ARCH_TAG}" "${TOOLS_DIR}/node"
+  rm -rf "${TOOLS_DIR}/node-tmp"
+  export PATH="${TOOLS_DIR}/node/bin:${PATH}"
 fi
 
 REPO_UPDATED=0

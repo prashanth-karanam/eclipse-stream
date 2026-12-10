@@ -1892,6 +1892,21 @@ async function startServer() {
   let lastUpdateCheckMs = 0;
   let updateCheckPromise: Promise<OtaUpdateState> | null = null;
 
+  const withPortableToolEnv = (): NodeJS.ProcessEnv => {
+    const toolsRoot = path.join(os.homedir(), '.eclipse-stream-tools');
+    const extras =
+      process.platform === 'win32'
+        ? [path.join(toolsRoot, 'git', 'cmd'), path.join(toolsRoot, 'node')]
+        : [path.join(toolsRoot, 'node', 'bin')];
+    const existing = extras.filter((d) => fs.existsSync(d));
+    if (existing.length === 0) return process.env;
+    const sep = path.delimiter;
+    const cur = process.env.PATH || '';
+    const missing = existing.filter((d) => !cur.split(sep).includes(d));
+    if (missing.length === 0) return process.env;
+    return { ...process.env, PATH: `${missing.join(sep)}${sep}${cur}` };
+  };
+
   const runCmd = (
     cmd: string,
     args: string[],
@@ -1912,7 +1927,7 @@ async function startServer() {
       const proc = spawn(isWinNpm ? 'cmd.exe' : cmd, isWinNpm ? ['/c', 'npm', ...args] : args, {
         cwd: __dirname,
         windowsHide: true,
-        env: process.env,
+        env: withPortableToolEnv(),
       });
 
       const timer = setTimeout(() => {
@@ -2030,7 +2045,7 @@ async function startServer() {
       windowsHide: true,
       stdio,
       env: {
-        ...process.env,
+        ...withPortableToolEnv(),
         NODE_ENV: 'production',
         PORT: String(PORT),
         HOST: process.env.HOST || '0.0.0.0',

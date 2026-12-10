@@ -4,9 +4,9 @@ A unified catalog and tracker for movies, TV series, anime, manhwa and K-dramas.
 The app uses live data from TMDB, AniList and MangaDex, and plays video through
 embed sources.
 
-## Single-line hosting (App Mode)
+## Single-line hosting (Paste & Enter)
 
-**Prerequisites:** Git and Node.js 20 or newer.
+Just paste one line and press Enter — no manual setup required. If Git or Node.js 20+ isn't installed yet, the launcher automatically sets up portable copies locally (without admin rights) and leaves any existing system installs untouched.
 
 - **Windows (PowerShell):**
   ```powershell
