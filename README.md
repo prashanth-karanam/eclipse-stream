@@ -4,6 +4,19 @@ A unified catalog and tracker for movies, TV series, anime, manhwa and K-dramas.
 The app uses live data from TMDB, AniList and MangaDex, and plays video through
 embed sources.
 
+## Single-line hosting
+
+**Prerequisites:** Git and Node.js 20 or newer.
+
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/prashanth-karanam/eclipse-stream/main/host.ps1 | iex
+  ```
+- **macOS / Linux:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/prashanth-karanam/eclipse-stream/main/host.sh | bash
+  ```
+
 ## Run locally
 
 **Prerequisites:** Node.js 20 or newer.
