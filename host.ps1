@@ -47,11 +47,11 @@ try {
     $ErrorActionPreference = "Continue"
     try {
       if ($Quiet) {
-        & $Command @Arguments 2>$null | Out-Null
+        & $Command @Arguments 2>&1 | Out-Null
       } else {
-        & $Command @Arguments
+        & $Command @Arguments 2>&1 | ForEach-Object { Write-Host "$_" }
       }
-      return $LASTEXITCODE
+      return [int]$LASTEXITCODE
     } finally {
       $ErrorActionPreference = $prev
     }
