@@ -49,53 +49,11 @@ export interface EmbedServer {
  */
 export const IN_SITE_EMBED_SERVERS: EmbedServer[] = [
   {
-    id: 'vidrock',
-    name: 'VidRock',
-    label: 'Best all-round',
-    category: 'universal',
-    basePriority: 1,
-    strengths: ['movies', 'series', 'anime', 'kdrama'],
-    buildUrl: ({ tmdbId, season = 1, episode = 1, type }) =>
-      tmdbId
-        ? type === 'movie'
-          ? `https://vidrock.net/movie/${tmdbId}`
-          : `https://vidrock.net/tv/${tmdbId}/${season}/${episode}`
-        : null,
-  },
-  {
-    id: 'fmfau',
-    name: 'FMFAU',
-    label: 'Open-source fork',
-    category: 'universal',
-    basePriority: 2,
-    strengths: ['movies', 'series', 'anime'],
-    buildUrl: ({ tmdbId, season = 1, episode = 1, type }) =>
-      tmdbId
-        ? type === 'movie'
-          ? `https://fmfau.com/media/tmdb-movie-${tmdbId}`
-          : `https://fmfau.com/media/tmdb-tv-${tmdbId}/${season}/${episode}`
-        : null,
-  },
-  {
-    id: 'catflix',
-    name: 'Catflix',
-    label: '9 sources inside',
-    category: 'universal',
-    basePriority: 3,
-    strengths: ['movies', 'series'],
-    buildUrl: ({ tmdbId, season = 1, episode = 1, type }) =>
-      tmdbId
-        ? type === 'movie'
-          ? `https://catflix.mov/media/tmdb-movie-${tmdbId}`
-          : `https://catflix.mov/media/tmdb-tv-${tmdbId}/${season}/${episode}`
-        : null,
-  },
-  {
     id: 'vidlink',
     name: 'VidLink',
     label: 'HD mirror',
     category: 'universal',
-    basePriority: 2,
+    basePriority: 1,
     strengths: ['movies', 'series', 'kdrama', 'anime'],
     buildUrl: ({ tmdbId, season = 1, episode = 1, type }) =>
       tmdbId
@@ -109,13 +67,41 @@ export const IN_SITE_EMBED_SERVERS: EmbedServer[] = [
     name: 'VidFast',
     label: 'Best for anime',
     category: 'universal',
-    basePriority: 3,
+    basePriority: 2,
     strengths: ['anime', 'series', 'movies'],
     buildUrl: ({ tmdbId, season = 1, episode = 1, type }) =>
       tmdbId
         ? type === 'movie'
           ? `https://vidfast.vc/movie/${tmdbId}?autoPlay=true`
           : `https://vidfast.vc/tv/${tmdbId}/${season}/${episode}?autoPlay=true`
+        : null,
+  },
+  {
+    id: 'vidrock',
+    name: 'VidRock',
+    label: 'Best all-round',
+    category: 'universal',
+    basePriority: 3,
+    strengths: ['movies', 'series', 'anime', 'kdrama'],
+    buildUrl: ({ tmdbId, season = 1, episode = 1, type }) =>
+      tmdbId
+        ? type === 'movie'
+          ? `https://vidrock.net/movie/${tmdbId}`
+          : `https://vidrock.net/tv/${tmdbId}/${season}/${episode}`
+        : null,
+  },
+  {
+    id: 'catflix',
+    name: 'Catflix',
+    label: '9 sources inside',
+    category: 'universal',
+    basePriority: 6,
+    strengths: ['movies', 'series'],
+    buildUrl: ({ tmdbId, season = 1, episode = 1, type }) =>
+      tmdbId
+        ? type === 'movie'
+          ? `https://catflix.mov/media/tmdb-movie-${tmdbId}`
+          : `https://catflix.mov/media/tmdb-tv-${tmdbId}/${season}/${episode}`
         : null,
   },
   {

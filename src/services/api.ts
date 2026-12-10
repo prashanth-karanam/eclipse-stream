@@ -67,12 +67,12 @@ export async function resolveTmdbId(
 }
 
 /** Source order per kind of title: the first healthy one becomes the default. */
-// Ad-light hosts are kept. The pop-up heavy ones were removed from the roster.
+// Ad-light hosts ordered by tested cold/incognito playback reliability.
 const ORDER_BY_CATEGORY: Record<string, string[]> = {
-  anime: ['vidrock', 'vidfast', 'fmfau', 'vidlink', 'vidsrc-me'],
-  kdrama: ['filmu', 'vidfast', 'vidlink', 'vidrock', 'cinemaos', 'mapple', 'catflix', 'viduki-2'],
-  movies: ['vidrock', 'fmfau', 'catflix', 'filmu', 'vidlink', 'vidfast'],
-  series: ['vidrock', 'fmfau', 'catflix', 'filmu', 'vidlink', 'vidfast', 'cinemaos', 'mapple'],
+  anime: ['vidlink', 'vidrock', 'vidfast', 'vidsrc-me'],
+  kdrama: ['vidlink', 'filmu', 'vidfast', 'vidrock', 'cinemaos', 'mapple', 'catflix', 'viduki-2'],
+  movies: ['vidlink', 'vidfast', 'filmu', 'vidrock', 'catflix', 'cinemaos', 'mapple', 'viduki'],
+  series: ['vidlink', 'vidfast', 'filmu', 'vidrock', 'catflix', 'cinemaos', 'mapple', 'viduki'],
 };
 
 export function getAvailableServersForMedia(media: MediaItem) {

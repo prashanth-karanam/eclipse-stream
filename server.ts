@@ -583,10 +583,14 @@ function normalizeTMDBItem(
         : 'series'
       : forcedCategory || (isMovie ? 'movies' : 'series');
   if (!forcedCategory && !isMovie) {
-    if (originCountry.includes('KR') || item.original_language === 'ko') {
-      category = 'kdrama';
-    } else if (genreIds.includes(16) && item.original_language === 'ja') {
+    if (genreIds.includes(16) && item.original_language === 'ja') {
       category = 'anime';
+    } else if (
+      !genreIds.includes(16) &&
+      (originCountry.some((c) => ['KR', 'CN', 'TW', 'TH'].includes(c)) ||
+        ['ko', 'th', 'zh'].includes(item.original_language))
+    ) {
+      category = 'kdrama';
     }
   }
 
@@ -700,6 +704,14 @@ function normalizeMangaDexItem(manga: any, kind: 'manhwa' | 'manga' = 'manhwa') 
 // UPSTREAM FETCHERS
 // ============================================================================
 
+/** Filters out unreleased/unrated future TMDB entries that cannot play yet. */
+function isReleasedTMDBItem(r: any, todayIso = new Date().toISOString().slice(0, 10)): boolean {
+  if (!r?.poster_path) return false;
+  const releaseDate: string | undefined = r.release_date || r.first_air_date;
+  if (!releaseDate || releaseDate > todayIso) return false;
+  return (r.vote_count || 0) > 0;
+}
+
 async function fetchTMDBMovies(page = 1) {
   const key = `tmdb-movies-${page}`;
   const hit = getCached<any[]>(key);
@@ -710,7 +722,7 @@ async function fetchTMDBMovies(page = 1) {
     : `${TMDB_BASE}/movie/popular?api_key=${TMDB_API_KEY}&page=${page}`;
   const data = await fetchJson(url);
   const items = (data?.results || [])
-    .filter((r: any) => r.poster_path)
+    .filter((r: any) => isReleasedTMDBItem(r))
     .map((r: any) => normalizeTMDBItem(r, 'movies'));
 
   if (items.length > 0) setCached(key, items);
@@ -727,7 +739,7 @@ async function fetchTMDBSeries(page = 1) {
     : `${TMDB_BASE}/tv/popular?api_key=${TMDB_API_KEY}&page=${page}`;
   const data = await fetchJson(url);
   const items = (data?.results || [])
-    .filter((r: any) => r.poster_path && !(r.genre_ids || []).includes(16) && r.original_language !== 'ko')
+    .filter((r: any) => isReleasedTMDBItem(r) && !(r.genre_ids || []).includes(16) && r.original_language !== 'ko')
     .map((r: any) => normalizeTMDBItem(r, 'series'));
 
   if (items.length > 0) setCached(key, items);
@@ -744,7 +756,7 @@ async function fetchTMDBKDrama(page = 1) {
   const url = `${TMDB_BASE}/discover/tv?api_key=${TMDB_API_KEY}&with_origin_country=KR|CN|TW|JP|TH&without_genres=16&sort_by=popularity.desc&page=${page}`;
   const data = await fetchJson(url);
   const items = (data?.results || [])
-    .filter((r: any) => r.poster_path)
+    .filter((r: any) => isReleasedTMDBItem(r))
     .map((r: any) => normalizeTMDBItem(r, 'kdrama'));
 
   if (items.length > 0) setCached(key, items);
@@ -767,10 +779,10 @@ async function fetchTMDBIndia(page = 1, language = 'all') {
   ]);
 
   const tv = (tvData?.results || [])
-    .filter((r: any) => r.poster_path)
+    .filter((r: any) => isReleasedTMDBItem(r))
     .map((r: any) => normalizeTMDBItem(r, 'india'));
   const movies = (movieData?.results || [])
-    .filter((r: any) => r.poster_path)
+    .filter((r: any) => isReleasedTMDBItem(r))
     .map((r: any) => normalizeTMDBItem(r, 'india'));
 
   const items: any[] = [];
