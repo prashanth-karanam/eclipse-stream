@@ -24,6 +24,39 @@ try {
     throw "[Eclipse Stream] Node.js 20 or newer is required (found v$nodeMajor)."
   }
 
+  function Get-GitRev {
+    param([string]$Ref)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+      $out = & git -C $InstallDir rev-parse $Ref 2>$null
+      if ($LASTEXITCODE -eq 0 -and $out) { return ($out | Out-String).Trim() }
+      return ""
+    } finally {
+      $ErrorActionPreference = $prev
+    }
+  }
+
+  function Invoke-Cli {
+    param(
+      [string]$Command,
+      [string[]]$Arguments,
+      [switch]$Quiet
+    )
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+      if ($Quiet) {
+        & $Command @Arguments 2>$null | Out-Null
+      } else {
+        & $Command @Arguments
+      }
+      return $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prev
+    }
+  }
+
   $RepoUpdated = $false
 
   if ((Test-Path $InstallDir) -and -not (Test-Path (Join-Path $InstallDir ".git"))) {
@@ -33,20 +66,20 @@ try {
 
   if (-not (Test-Path $InstallDir)) {
     Write-Host "[Eclipse Stream] Cloning Eclipse Stream..."
-    git clone --depth 1 --single-branch --branch main $RepoUrl $InstallDir
-    if ($LASTEXITCODE -ne 0) {
+    $code = Invoke-Cli -Command "git" -Arguments @("clone", "--depth", "1", "--single-branch", "--branch", "main", $RepoUrl, $InstallDir)
+    if ($code -ne 0) {
       throw "[Eclipse Stream] Failed to clone repository from $RepoUrl."
     }
     $RepoUpdated = $true
   } else {
     Write-Host "[Eclipse Stream] Checking for updates..."
-    $headBefore = (git -C $InstallDir rev-parse HEAD 2>$null)
-    git -C $InstallDir fetch --depth 1 origin main 2>&1 | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-      $headAfter = (git -C $InstallDir rev-parse origin/main 2>$null)
+    $headBefore = Get-GitRev "HEAD"
+    $fetchCode = Invoke-Cli -Command "git" -Arguments @("-C", $InstallDir, "fetch", "--depth", "1", "--quiet", "origin", "main") -Quiet
+    if ($fetchCode -eq 0) {
+      $headAfter = Get-GitRev "origin/main"
       if ($headBefore -ne $headAfter) {
-        git -C $InstallDir reset --hard origin/main
-        if ($LASTEXITCODE -ne 0) {
+        $resetCode = Invoke-Cli -Command "git" -Arguments @("-C", $InstallDir, "reset", "--hard", "origin/main")
+        if ($resetCode -ne 0) {
           throw "[Eclipse Stream] Failed to update repository."
         }
         $RepoUpdated = $true
@@ -83,14 +116,14 @@ try {
     if (Test-Path $staleLock) {
       Remove-Item -Force $staleLock -ErrorAction SilentlyContinue
     }
-    npm install --no-audit --no-fund --no-package-lock
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tsxCli)) {
+    $npmCode = Invoke-Cli -Command "npm" -Arguments @("install", "--no-audit", "--no-fund", "--no-package-lock")
+    if ($npmCode -ne 0 -or -not (Test-Path $tsxCli)) {
       Write-Warning "[Eclipse Stream] Retrying clean dependency install..."
       if (Test-Path (Join-Path $InstallDir "node_modules")) {
         Remove-Item -Recurse -Force (Join-Path $InstallDir "node_modules") -ErrorAction SilentlyContinue
       }
-      npm install --no-audit --no-fund --no-package-lock
-      if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tsxCli)) {
+      $npmCode = Invoke-Cli -Command "npm" -Arguments @("install", "--no-audit", "--no-fund", "--no-package-lock")
+      if ($npmCode -ne 0 -or -not (Test-Path $tsxCli)) {
         throw "[Eclipse Stream] npm install failed. Check internet connection and npm logs."
       }
     }
@@ -98,7 +131,7 @@ try {
   }
 
   # Build production bundle when missing or commit changed
-  $headSha = (git -C $InstallDir rev-parse HEAD 2>$null)
+  $headSha = Get-GitRev "HEAD"
   $buildMarker = Join-Path $InstallDir "dist\.eclipse-build-sha"
   $distIndex = Join-Path $InstallDir "dist\index.html"
   $distIcon = Join-Path $InstallDir "dist\favicon.ico"
@@ -113,8 +146,8 @@ try {
 
   if ($needBuild) {
     Write-Host "[Eclipse Stream] Building app bundle..."
-    npm run build
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $distIndex)) {
+    $buildCode = Invoke-Cli -Command "npm" -Arguments @("run", "build")
+    if ($buildCode -ne 0 -or -not (Test-Path $distIndex)) {
       throw "[Eclipse Stream] Production build failed."
     }
     if ($headSha) {
