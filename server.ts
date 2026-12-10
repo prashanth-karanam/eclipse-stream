@@ -1,7 +1,9 @@
+import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { Readable } from 'stream';
 import { gzip } from 'zlib';
 import { spawn } from 'child_process';
@@ -902,17 +904,18 @@ async function resolveTMDBForTitle(
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '5mb' }));
 
   // The app is often embedded in a cross-origin or sandboxed frame (preview
   // panels, AI Studio). Allow those frames to load the scripts, images and API
   // responses. Without this the browser blocks the module scripts with a CORS
   // error and the page stays blank.
-  app.use((_req: Request, res: Response, next) => {
+  app.use((req: Request, res: Response, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
 
@@ -950,10 +953,20 @@ async function startServer() {
   });
 
   // The browser may keep API answers for a short time, so a page that comes
-  // back is drawn at once and the network fills in the rest.
+  // back is drawn at once and the network fills in the rest. Live sync and
+  // device/health endpoints are always fetched fresh so updates are never stale.
   app.use((req: Request, res: Response, next) => {
     if (req.method === 'GET' && req.path.startsWith('/api/') && req.path !== '/api/img') {
-      res.setHeader('Cache-Control', 'private, max-age=20, stale-while-revalidate=180');
+      if (
+        req.path.startsWith('/api/sync') ||
+        req.path.startsWith('/api/local-state') ||
+        req.path === '/api/health' ||
+        req.path === '/api/network-info'
+      ) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      } else {
+        res.setHeader('Cache-Control', 'private, max-age=20, stale-while-revalidate=180');
+      }
     }
     next();
   });
@@ -1555,8 +1568,61 @@ async function startServer() {
     }
   });
 
-  // 4c. Library sync between people: one shared code, one small file
-  const syncDir = path.join(process.env.TEMP || '/tmp', 'eclipse-stream-sync');
+  // 4c. Library sync between people & local devices: durable, power-safe, multi-user storage
+  const isWritableDir = (dir: string): boolean => {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const probe = path.join(dir, `.probe.${process.pid}.${Date.now()}`);
+      fs.writeFileSync(probe, '1', 'utf8');
+      fs.unlinkSync(probe);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const resolvePersistentDataDir = (): string => {
+    const candidates: string[] = [];
+    if (process.env.ECLIPSE_DATA_DIR) candidates.push(process.env.ECLIPSE_DATA_DIR);
+    if (process.platform === 'win32') {
+      candidates.push(path.join(process.env.ProgramData || 'C:\\ProgramData', 'EclipseStream'));
+    } else if (process.env.XDG_DATA_HOME) {
+      candidates.push(path.join(process.env.XDG_DATA_HOME, 'eclipse-stream'));
+    } else {
+      candidates.push(path.join(os.homedir(), '.local', 'share', 'eclipse-stream'));
+    }
+    candidates.push(path.join(os.homedir(), '.eclipse-stream-data'));
+    for (const candidate of candidates) {
+      if (isWritableDir(candidate)) return candidate;
+    }
+    return path.join(os.tmpdir(), 'eclipse-stream-data');
+  };
+
+  const dataDir = resolvePersistentDataDir();
+  const syncDir = path.join(dataDir, 'sync');
+  fs.mkdirSync(syncDir, { recursive: true });
+
+  // Migrate any legacy sync files from TEMP so existing sync codes survive upgrades
+  const legacySyncDir = path.join(process.env.TEMP || '/tmp', 'eclipse-stream-sync');
+  try {
+    if (legacySyncDir !== syncDir && fs.existsSync(legacySyncDir)) {
+      for (const file of fs.readdirSync(legacySyncDir)) {
+        if (!file.endsWith('.json')) continue;
+        const dst = path.join(syncDir, file);
+        if (!fs.existsSync(dst)) {
+          fs.copyFileSync(path.join(legacySyncDir, file), dst);
+        }
+      }
+    }
+  } catch {}
+
+  const atomicWriteJson = (filePath: string, payload: unknown): void => {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmp, filePath);
+  };
+
   const SYNC_CODE_PATTERN = /^[a-z0-9-]{4,32}$/;
 
   interface SyncMember {
@@ -1568,34 +1634,6 @@ async function startServer() {
     completed: number;
     updatedAt: string;
   }
-
-  const readSync = (
-    code: string
-  ): { items: any[]; members: Record<string, SyncMember>; updatedAt: string | null } => {
-    try {
-      const raw = fs.readFileSync(path.join(syncDir, `${code}.json`), 'utf8');
-      const data = JSON.parse(raw);
-      return {
-        items: Array.isArray(data?.items) ? data.items : [],
-        members: data?.members && typeof data.members === 'object' ? data.members : {},
-        updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : null,
-      };
-    } catch {
-      return { items: [], members: {}, updatedAt: null };
-    }
-  };
-
-  const clampCount = (value: unknown): number => {
-    const num = Number(value);
-    if (!Number.isFinite(num) || num < 0) return 0;
-    return Math.min(1000000, Math.round(num));
-  };
-
-  const leaderboardOf = (members: Record<string, SyncMember>): SyncMember[] =>
-    Object.values(members).sort((a, b) => {
-      if (b.hours !== a.hours) return b.hours - a.hours;
-      return b.episodes + b.chapters - (a.episodes + a.chapters);
-    });
 
   const mergeSyncItems = (base: any[], incoming: any[]): any[] => {
     const map = new Map<string, any>();
@@ -1614,6 +1652,63 @@ async function startServer() {
       .sort((a, b) => (Date.parse(b.lastWatched || '') || 0) - (Date.parse(a.lastWatched || '') || 0))
       .slice(0, 500);
   };
+
+  const readSync = (
+    code: string
+  ): { items: any[]; members: Record<string, SyncMember>; updatedAt: string | null } => {
+    let items: any[] = [];
+    const members: Record<string, SyncMember> = {};
+    let latestUpdatedAt: string | null = null;
+    let latestTime = 0;
+
+    try {
+      const prefix = `${code}--`;
+      const exactFile = `${code}.json`;
+      const files = fs
+        .readdirSync(syncDir)
+        .filter((f) => f === exactFile || (f.startsWith(prefix) && f.endsWith('.json')));
+
+      for (const file of files) {
+        try {
+          const raw = fs.readFileSync(path.join(syncDir, file), 'utf8');
+          const data = JSON.parse(raw);
+          if (Array.isArray(data?.items)) {
+            items = mergeSyncItems(items, data.items);
+          }
+          if (data?.members && typeof data.members === 'object') {
+            for (const [id, m] of Object.entries(data.members as Record<string, SyncMember>)) {
+              if (!m || typeof m !== 'object') continue;
+              const prevM = members[id];
+              const prevTime = Date.parse(prevM?.updatedAt || '') || 0;
+              const nextTime = Date.parse(m.updatedAt || '') || 0;
+              if (!prevM || nextTime >= prevTime) members[id] = m;
+            }
+          }
+          if (typeof data?.updatedAt === 'string') {
+            const t = Date.parse(data.updatedAt) || 0;
+            if (t >= latestTime) {
+              latestTime = t;
+              latestUpdatedAt = data.updatedAt;
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+
+    return { items, members, updatedAt: latestUpdatedAt };
+  };
+
+  const clampCount = (value: unknown): number => {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < 0) return 0;
+    return Math.min(1000000, Math.round(num));
+  };
+
+  const leaderboardOf = (members: Record<string, SyncMember>): SyncMember[] =>
+    Object.values(members).sort((a, b) => {
+      if (b.hours !== a.hours) return b.hours - a.hours;
+      return b.episodes + b.chapters - (a.episodes + a.chapters);
+    });
 
   app.get('/api/sync/:code', (req: Request, res: Response) => {
     const code = String(req.params.code || '').toLowerCase();
@@ -1645,10 +1740,13 @@ async function startServer() {
     const members = { ...previous.members };
 
     const rawMember = req.body?.member;
+    let safeMemberId = 'shared';
+    let memberRecord: Record<string, SyncMember> = {};
     if (rawMember && typeof rawMember.id === 'string' && rawMember.id.trim()) {
       const id = rawMember.id.trim().slice(0, 40);
       const name = String(rawMember.name || 'Guest').trim().slice(0, 24) || 'Guest';
-      members[id] = {
+      safeMemberId = id.toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'shared';
+      const entry: SyncMember = {
         id,
         name,
         hours: clampCount(rawMember.hours),
@@ -1657,20 +1755,100 @@ async function startServer() {
         completed: clampCount(rawMember.completed),
         updatedAt,
       };
+      members[id] = entry;
+      memberRecord = { [id]: entry };
     }
 
     try {
-      fs.mkdirSync(syncDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(syncDir, `${code}.json`),
-        JSON.stringify({ items: merged, members, updatedAt }),
-        'utf8'
-      );
+      // Write a per-member shard atomically so multiple local OS users on the
+      // same laptop never collide on file ownership under ProgramData.
+      atomicWriteJson(path.join(syncDir, `${code}--${safeMemberId}.json`), {
+        items: merged,
+        members: memberRecord,
+        updatedAt,
+      });
     } catch (err) {
       console.error('[API /sync] Error:', err);
       return res.status(500).json({ error: 'Could not save the sync' });
     }
     return res.json({ code, items: merged, entries: leaderboardOf(members), updatedAt });
+  });
+
+  // 4c-ii. Persistent local user backup across app/browser windows & laptop reboots
+  const safeOsUser = (() => {
+    try {
+      return os.userInfo().username.toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'local';
+    } catch {
+      return 'local';
+    }
+  })();
+  const localStateFile = path.join(dataDir, `local-state--${safeOsUser}.json`);
+
+  app.get('/api/local-state', (_req: Request, res: Response) => {
+    try {
+      if (!fs.existsSync(localStateFile)) {
+        return res.json({ exists: false });
+      }
+      const raw = fs.readFileSync(localStateFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      return res.json({ exists: true, ...parsed });
+    } catch {
+      return res.json({ exists: false });
+    }
+  });
+
+  app.post('/api/local-state', (req: Request, res: Response) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const payload = {
+        watchlist: Array.isArray(body.watchlist) ? body.watchlist.slice(0, 500) : [],
+        theme: body.theme === 'dark' ? 'dark' : 'light',
+        syncCode: typeof body.syncCode === 'string' ? body.syncCode : '',
+        memberName: typeof body.memberName === 'string' ? body.memberName.slice(0, 24) : 'Guest',
+        updatedAt: new Date().toISOString(),
+      };
+      atomicWriteJson(localStateFile, payload);
+      return res.json({ ok: true, updatedAt: payload.updatedAt });
+    } catch (err) {
+      console.error('[API /local-state] Error:', err);
+      return res.status(500).json({ error: 'Could not save local state' });
+    }
+  });
+
+  // 4c-iii. Health & LAN discovery endpoints for single-instance app & local Wi-Fi sync
+  const getLanUrls = (port: number): string[] => {
+    const urls: string[] = [];
+    try {
+      const nets = os.networkInterfaces();
+      for (const iface of Object.values(nets)) {
+        if (!iface) continue;
+        for (const addr of iface) {
+          if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.')) {
+            urls.push(`http://${addr.address}:${port}`);
+          }
+        }
+      }
+    } catch {}
+    return [...new Set(urls)];
+  };
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    return res.json({
+      ok: true,
+      app: 'eclipse-stream',
+      port: PORT,
+      dataDir,
+      uptime: Math.round(process.uptime()),
+    });
+  });
+
+  app.get('/api/network-info', (_req: Request, res: Response) => {
+    return res.json({
+      port: PORT,
+      localUrl: `http://127.0.0.1:${PORT}`,
+      lanUrls: getLanUrls(PORT),
+      dataDir,
+    });
   });
 
   // 4d. Video download: find a stream, then remux it to one .mp4 file
@@ -2116,10 +2294,23 @@ async function startServer() {
     });
   }
 
-  const HOST = process.env.HOST || '127.0.0.1';
-  app.listen(PORT, HOST, () => {
-    console.log(`[Eclipse Stream] Server running at http://${HOST}:${PORT}`);
+  const HOST = process.env.HOST || '0.0.0.0';
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`[Eclipse Stream] Server running at http://127.0.0.1:${PORT}`);
+    const lanUrls = getLanUrls(PORT);
+    for (const url of lanUrls) {
+      console.log(`[Eclipse Stream] Local network URL: ${url}`);
+    }
+    console.log(`[Eclipse Stream] Persistent data: ${dataDir}`);
   });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('SIGBREAK', shutdown);
 }
 
 startServer();

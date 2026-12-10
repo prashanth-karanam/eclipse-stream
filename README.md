@@ -4,7 +4,7 @@ A unified catalog and tracker for movies, TV series, anime, manhwa and K-dramas.
 The app uses live data from TMDB, AniList and MangaDex, and plays video through
 embed sources.
 
-## Single-line hosting
+## Single-line hosting (App Mode)
 
 **Prerequisites:** Git and Node.js 20 or newer.
 
@@ -16,6 +16,13 @@ embed sources.
   ```bash
   curl -fsSL https://raw.githubusercontent.com/prashanth-karanam/eclipse-stream/main/host.sh | bash
   ```
+
+This installs/updates `~/.eclipse-stream`, builds the app, starts a persistent background sync server (accessible locally and on your Wi-Fi network), creates the **Eclipse Stream** Desktop app shortcut with logo, keeps local sync running across reboots, and opens Eclipse Stream in standalone app mode.
+
+To stop the background server on Windows:
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.eclipse-stream\stop.ps1"
+```
 
 ## Run locally
 

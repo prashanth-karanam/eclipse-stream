@@ -110,12 +110,14 @@ export async function pullSync(code: string): Promise<WatchlistItem[]> {
 export async function pushSync(
   code: string,
   items: WatchlistItem[],
-  member?: SyncMemberInput
+  member?: SyncMemberInput,
+  keepalive = false
 ): Promise<WatchlistItem[]> {
   const res = await fetch(`/api/sync/${encodeURIComponent(code)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(member ? { items, member } : { items }),
+    keepalive,
   });
   if (!res.ok) throw new Error('Sync server said no');
   const data = await res.json();
@@ -127,4 +129,59 @@ export async function fetchLeaderboard(code: string): Promise<LeaderboardEntry[]
   if (!res.ok) throw new Error('Leaderboard not found');
   const data = await res.json();
   return Array.isArray(data.entries) ? data.entries : [];
+}
+
+export interface NetworkInfo {
+  port: number;
+  localUrl: string;
+  lanUrls: string[];
+  dataDir: string;
+}
+
+export async function fetchNetworkInfo(): Promise<NetworkInfo | null> {
+  try {
+    const res = await fetch('/api/network-info');
+    if (!res.ok) return null;
+    return (await res.json()) as NetworkInfo;
+  } catch {
+    return null;
+  }
+}
+
+export interface LocalBackupState {
+  exists: boolean;
+  watchlist?: WatchlistItem[];
+  theme?: 'light' | 'dark';
+  syncCode?: string;
+  memberName?: string;
+  updatedAt?: string;
+}
+
+export async function fetchLocalState(): Promise<LocalBackupState | null> {
+  try {
+    const res = await fetch('/api/local-state');
+    if (!res.ok) return null;
+    return (await res.json()) as LocalBackupState;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLocalState(
+  state: {
+    watchlist: WatchlistItem[];
+    theme: 'light' | 'dark';
+    syncCode: string;
+    memberName: string;
+  },
+  keepalive = false
+): Promise<void> {
+  try {
+    await fetch('/api/local-state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state),
+      keepalive,
+    });
+  } catch {}
 }

@@ -21,6 +21,8 @@ import {
   getMemberId,
   getMemberName,
   setMemberName as saveMemberName,
+  fetchLocalState,
+  saveLocalState,
   LeaderboardEntry,
   SyncMemberInput,
 } from './services/sync';
@@ -88,6 +90,38 @@ export default function App() {
   const [leaderboardBusy, setLeaderboardBusy] = useState<boolean>(false);
   const syncHoldRef = React.useRef<boolean>(false);
   const syncTimerRef = React.useRef<number | null>(null);
+  const localHydratedRef = React.useRef<boolean>(false);
+  const latestStateRef = React.useRef({
+    watchlist,
+    theme,
+    syncCode,
+    memberName,
+    member: {
+      id: memberId,
+      name: memberName,
+      hours: stats.totalHoursWatched,
+      episodes: stats.episodesWatched,
+      chapters: stats.chaptersRead,
+      completed: stats.completedCount,
+    },
+  });
+
+  useEffect(() => {
+    latestStateRef.current = {
+      watchlist,
+      theme,
+      syncCode,
+      memberName,
+      member: {
+        id: memberId,
+        name: memberName,
+        hours: stats.totalHoursWatched,
+        episodes: stats.episodesWatched,
+        chapters: stats.chaptersRead,
+        completed: stats.completedCount,
+      },
+    };
+  }, [watchlist, theme, syncCode, memberName, memberId, stats]);
 
   // Global Cmd+K / Ctrl+K search shortcut
   useEffect(() => {
@@ -192,35 +226,160 @@ export default function App() {
     if (isSyncOpen) loadLeaderboard();
   }, [isSyncOpen, loadLeaderboard]);
 
-  // Pull the shared library when a code is set
+  // Restore local disk backup on a fresh app/browser profile (e.g. first --app launch)
   useEffect(() => {
-    if (!syncCode) return;
-    let cancelled = false;
-    syncHoldRef.current = true;
-    setSyncBusy(true);
-    pullSync(syncCode)
-      .then((remote) => {
-        if (cancelled) return;
-        setWatchlist((local) => {
-          const merged = mergeWatchlists(local, remote);
-          setStoredWatchlist(merged);
-          return merged;
-        });
-        setSyncMessage(`Ready. ${remote.length} title(s) in this code.`);
-      })
-      .catch(() => {
-        if (!cancelled) setSyncMessage('Could not reach the sync server.');
+    let active = true;
+    const hasLocalLibrary = (() => {
+      try {
+        return localStorage.getItem('eclipse_watchlist_v3') !== null;
+      } catch {
+        return false;
+      }
+    })();
+
+    fetchLocalState()
+      .then((backup) => {
+        if (!active || !backup?.exists) return;
+        if (!hasLocalLibrary && Array.isArray(backup.watchlist) && backup.watchlist.length > 0) {
+          const restored = backup.watchlist.map(normaliseWatchItem);
+          setWatchlist(restored);
+          setStoredWatchlist(restored);
+        }
+        if (backup.theme && !(() => { try { return localStorage.getItem('eclipse_theme'); } catch { return null; } })()) {
+          setTheme(backup.theme);
+        }
+        if (backup.syncCode && !getSyncCode()) {
+          saveSyncCode(backup.syncCode);
+          setSyncCodeState(backup.syncCode);
+        }
+        if (backup.memberName && getMemberName() === 'Guest' && backup.memberName !== 'Guest') {
+          saveMemberName(backup.memberName);
+          setMemberNameState(backup.memberName);
+        }
       })
       .finally(() => {
-        if (!cancelled) setSyncBusy(false);
+        if (active) localHydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist local backup to disk so library survives browser switches & power cycles
+  useEffect(() => {
+    if (!localHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      saveLocalState({ watchlist, theme, syncCode, memberName });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [watchlist, theme, syncCode, memberName]);
+
+  // Keep multiple open windows/tabs on the same device instantly aligned
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'eclipse_watchlist_v3') {
+        syncHoldRef.current = true;
+        setWatchlist(getStoredWatchlist().map(normaliseWatchItem));
+        setTimeout(() => {
+          syncHoldRef.current = false;
+        }, 300);
+      } else if (e.key === 'eclipse_theme' && (e.newValue === 'light' || e.newValue === 'dark')) {
+        setTheme(e.newValue);
+      } else if (e.key === 'eclipse_sync_code_v1') {
+        setSyncCodeState(getSyncCode());
+      } else if (e.key === 'eclipse_member_name_v1') {
+        setMemberNameState(getMemberName());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  // Flush pending progress and local backup on app close, sleep, or laptop shutdown
+  useEffect(() => {
+    const flushOnExit = () => {
+      const snap = latestStateRef.current;
+      saveLocalState(
+        {
+          watchlist: snap.watchlist,
+          theme: snap.theme,
+          syncCode: snap.syncCode,
+          memberName: snap.memberName,
+        },
+        true
+      );
+      if (snap.syncCode) {
+        pushSync(snap.syncCode, snap.watchlist, snap.member, true).catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', flushOnExit);
+    window.addEventListener('beforeunload', flushOnExit);
+    return () => {
+      window.removeEventListener('pagehide', flushOnExit);
+      window.removeEventListener('beforeunload', flushOnExit);
+    };
+  }, []);
+
+  // Pull the shared library when a code is set, on wake/focus/online, and periodically
+  const pullAndMerge = useCallback(
+    async (showBusy: boolean) => {
+      if (!syncCode) return;
+      if (showBusy) setSyncBusy(true);
+      syncHoldRef.current = true;
+      try {
+        const remote = await pullSync(syncCode);
+        const currentLocal = latestStateRef.current.watchlist;
+        const merged = mergeWatchlists(currentLocal, remote);
+        const changedLocally = JSON.stringify(merged) !== JSON.stringify(currentLocal);
+        const needsPush =
+          merged.length > 0 && JSON.stringify(merged) !== JSON.stringify(remote);
+
+        if (changedLocally) {
+          setStoredWatchlist(merged);
+          setWatchlist(merged);
+        }
+        if (needsPush) {
+          await pushSync(syncCode, merged, latestStateRef.current.member);
+        }
+        setSyncMessage(`Synced · ${merged.length} title(s)`);
+        loadLeaderboard();
+      } catch {
+        setSyncMessage('Could not reach the sync server.');
+      } finally {
+        if (showBusy) setSyncBusy(false);
         setTimeout(() => {
           syncHoldRef.current = false;
         }, 400);
-      });
-    return () => {
-      cancelled = true;
+      }
+    },
+    [syncCode, loadLeaderboard]
+  );
+
+  useEffect(() => {
+    if (!syncCode) return;
+    pullAndMerge(true);
+
+    const onWakeOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        pullAndMerge(false);
+      }
     };
-  }, [syncCode]);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        pullAndMerge(false);
+      }
+    }, 15000);
+
+    window.addEventListener('focus', onWakeOrFocus);
+    window.addEventListener('online', onWakeOrFocus);
+    document.addEventListener('visibilitychange', onWakeOrFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onWakeOrFocus);
+      window.removeEventListener('online', onWakeOrFocus);
+      document.removeEventListener('visibilitychange', onWakeOrFocus);
+    };
+  }, [syncCode, pullAndMerge]);
 
   // Send local changes up after a short pause
   useEffect(() => {
