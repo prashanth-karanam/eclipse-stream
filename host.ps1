@@ -370,23 +370,41 @@ try {
       (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe")
     )
 
+    foreach ($regRoot in @("HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths")) {
+      try {
+        $c = (Get-ItemProperty "$regRoot\chrome.exe" -ErrorAction SilentlyContinue).'(default)'
+        if ($c) { $chromePaths += $c }
+      } catch {}
+      try {
+        $b = (Get-ItemProperty "$regRoot\brave.exe" -ErrorAction SilentlyContinue).'(default)'
+        if ($b) { $bravePaths += $b }
+      } catch {}
+      try {
+        $e = (Get-ItemProperty "$regRoot\msedge.exe" -ErrorAction SilentlyContinue).'(default)'
+        if ($e) { $edgePaths += $e }
+      } catch {}
+    }
+    foreach ($name in @("chrome", "brave")) {
+      $cmd = Get-Command $name -ErrorAction SilentlyContinue
+      if ($cmd -and $cmd.Source) {
+        if ($name -eq "chrome") { $chromePaths += $cmd.Source } else { $bravePaths += $cmd.Source }
+      }
+    }
+
     $defaultProgId = ""
     try {
       $defaultProgId = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice" -ErrorAction SilentlyContinue).ProgId
     } catch {}
 
-    $browserCandidates = @()
-    if ($defaultProgId -match "MSEdge") {
-      $browserCandidates += $edgePaths + $chromePaths + $bravePaths
-    } elseif ($defaultProgId -match "Brave") {
-      $browserCandidates += $bravePaths + $chromePaths + $edgePaths
+    # Prefer Chrome / Brave ahead of Edge even when Windows leaves MSEdgeHTM as default:
+    # several video embeds (including VidLink DASH) fail or stall under Edge's MSE/brand path.
+    $browserCandidates = if ($defaultProgId -match "Brave") {
+      $bravePaths + $chromePaths + $edgePaths
     } else {
-      $browserCandidates += $chromePaths + $bravePaths + $edgePaths
+      $chromePaths + $bravePaths + $edgePaths
     }
-    foreach ($name in @("chrome", "brave", "msedge")) {
-      $cmd = Get-Command $name -ErrorAction SilentlyContinue
-      if ($cmd -and $cmd.Source) { $browserCandidates += $cmd.Source }
-    }
+    $edgeCmd = Get-Command "msedge" -ErrorAction SilentlyContinue
+    if ($edgeCmd -and $edgeCmd.Source) { $browserCandidates += $edgeCmd.Source }
 
     $browser = $browserCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
     if ($browser) {
