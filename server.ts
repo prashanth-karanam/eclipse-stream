@@ -936,6 +936,143 @@ async function resolveTMDBForTitle(
   return result;
 }
 
+/**
+ * The bare series name of an anime sequel or arc:
+ * "Tokyo Revengers: War of the Three Titans Arc" -> "Tokyo Revengers",
+ * "The Apothecary Diaries Season 3" -> "The Apothecary Diaries".
+ */
+function animeBaseTitle(title: string): string {
+  const cleaned = title
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(final\s+season|season\s*\d+|part\s*\d+|\d+(st|nd|rd|th)\s+season)\b/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const colon = cleaned.indexOf(':');
+  return (colon > 0 ? cleaned.slice(0, colon) : cleaned).trim();
+}
+
+interface AnimeTmdbMapping {
+  tmdbId: number;
+  matchedTitle: string;
+  /** TMDB season that holds this arc. */
+  season: number;
+  /** Episodes to add: arc episode 1 sits at TMDB episode episodeBase + 1. */
+  episodeBase: number;
+  episodeCount: number;
+}
+
+/**
+ * Find the TMDB series for an anime. A sequel or arc usually is not its own
+ * TMDB entry, so when the exact title fails the bare series name is searched
+ * and the year is ignored. Animation is still required, so a wrong show cannot
+ * match.
+ */
+async function resolveAnimeSeries(
+  title: string,
+  mediaType: 'tv' | 'movie',
+  year: number | string | undefined
+): Promise<{ tmdbId: number; matchedTitle: string } | null> {
+  const key = `anime-series-${mediaType}-${titleKey(title)}-${Number(year) || 0}`;
+  const hit = getCached<{ tmdbId: number; matchedTitle: string }>(key);
+  if (hit) return hit;
+
+  const exact = await resolveTMDBForTitle(title, mediaType, {
+    year,
+    requireAnimation: mediaType === 'tv',
+  });
+  if (exact?.tmdbId) {
+    const result = { tmdbId: exact.tmdbId, matchedTitle: exact.matchedTitle };
+    setCached(key, result, 30 * 60 * 1000);
+    return result;
+  }
+
+  const base = animeBaseTitle(title);
+  if (!base || titleKey(base).length < 6) return null;
+
+  const data = await fetchJson(
+    `${TMDB_BASE}/search/${mediaType}?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(base)}&include_adult=false`
+  );
+  const candidates: any[] = (data?.results || []).filter((item: any) => {
+    const names = [item.title, item.name, item.original_title, item.original_name].filter(Boolean);
+    if (!names.some((name: string) => sameTitle(name, base))) return false;
+    if (mediaType === 'tv' && !(item.genre_ids || []).includes(16)) return false;
+    return true;
+  });
+  candidates.sort((a: any, b: any) => (b.vote_count || 0) - (a.vote_count || 0));
+  const best = candidates[0];
+  if (!best) return null;
+
+  const result = { tmdbId: best.id, matchedTitle: best.title || best.name || base };
+  setCached(key, result, 30 * 60 * 1000);
+  return result;
+}
+
+/**
+ * Map an anime arc onto a TMDB season and episode range, so the universal
+ * players open the right episode. Arc episode 1 becomes TMDB episode
+ * episodeBase + 1.
+ */
+async function resolveAnimeTmdbMapping(
+  title: string,
+  mediaType: 'tv' | 'movie',
+  year: number | string | undefined,
+  startDate: { year?: number; month?: number; day?: number } | null | undefined,
+  totalEpisodes?: number
+): Promise<AnimeTmdbMapping | null> {
+  const startYear = Number(year) || Number(startDate?.year) || 0;
+  const series = await resolveAnimeSeries(title, mediaType, startYear || undefined);
+  if (!series) return null;
+  if (mediaType === 'movie') {
+    return { tmdbId: series.tmdbId, matchedTitle: series.matchedTitle, season: 0, episodeBase: 0, episodeCount: 1 };
+  }
+
+  const cacheKey = `anime-map-${series.tmdbId}-${startYear}-${startDate?.month || 0}-${startDate?.day || 0}-${totalEpisodes || 0}`;
+  const hit = getCached<AnimeTmdbMapping>(cacheKey);
+  if (hit) return hit;
+
+  const show = await fetchJson(`${TMDB_BASE}/tv/${series.tmdbId}?api_key=${TMDB_API_KEY}`);
+  const seasons: any[] = (show?.seasons || []).filter((s: any) => s.season_number > 0).slice(0, 8);
+  let best: { season: number; first: any; score: number } | null = null;
+
+  for (const season of seasons) {
+    const epData = await fetchJson(
+      `${TMDB_BASE}/tv/${series.tmdbId}/season/${season.season_number}?api_key=${TMDB_API_KEY}`
+    );
+    const episodes: any[] = epData?.episodes || [];
+    // Only episodes that aired in the anime's year can belong to this arc.
+    const inYear = episodes.filter((e: any) => startYear && Number((e.air_date || '').slice(0, 4)) === startYear);
+    if (inYear.length === 0) continue;
+
+    let first = inYear[0];
+    if (startDate?.month) {
+      const wanted = Date.UTC(startYear, startDate.month - 1, startDate.day || 1);
+      const after = episodes.filter((e: any) => e.air_date && Date.parse(e.air_date) >= wanted - 7 * 86400000);
+      if (after.length > 0) first = after[0];
+    }
+
+    const score = Math.abs(inYear.length - (totalEpisodes || inYear.length));
+    if (!best || score < best.score) best = { season: season.season_number, first, score };
+  }
+
+  const mapping: AnimeTmdbMapping = best
+    ? {
+        tmdbId: series.tmdbId,
+        matchedTitle: series.matchedTitle,
+        season: best.season,
+        episodeBase: Math.max(0, (Number(best.first.episode_number) || 1) - 1),
+        episodeCount: totalEpisodes || 12,
+      }
+    : {
+        tmdbId: series.tmdbId,
+        matchedTitle: series.matchedTitle,
+        season: 1,
+        episodeBase: 0,
+        episodeCount: totalEpisodes || 12,
+      };
+  setCached(cacheKey, mapping, 30 * 60 * 1000);
+  return mapping;
+}
+
 // ============================================================================
 // EXPRESS SERVER & ROUTES
 // ============================================================================
@@ -1267,7 +1404,7 @@ async function startServer() {
               description(asHtml: false)
               averageScore meanScore popularity
               genres season seasonYear
-              startDate { year }
+              startDate { year month day }
               episodes
               nextAiringEpisode { episode }
               studios(isMain: true) { nodes { name } }
@@ -1315,10 +1452,14 @@ async function startServer() {
         if (!m) return res.status(404).json({ error: 'Anime not found' });
 
         const base = normalizeAniListAnime(m);
-        const resolvedTmdb = await resolveTMDBForTitle(
+        // A sequel or arc is its own AniList entry but not its own TMDB entry.
+        // Map it to the TMDB season and episode range it really lives in.
+        const tmdbMapping = await resolveAnimeTmdbMapping(
           m.title?.english || m.title?.romaji || base.title,
           m.format === 'MOVIE' ? 'movie' : 'tv',
-          { year: m.seasonYear || m.startDate?.year, requireAnimation: m.format !== 'MOVIE' }
+          m.seasonYear || m.startDate?.year,
+          m.startDate,
+          base.totalEpisodes
         );
 
         const cast = (m.characters?.edges || []).map((edge: any) => {
@@ -1340,8 +1481,10 @@ async function startServer() {
 
         const payload = {
           ...base,
-          tmdbId: resolvedTmdb?.tmdbId,
-          backdrop: base.backdrop || resolvedTmdb?.backdrop || base.poster,
+          tmdbId: tmdbMapping?.tmdbId,
+          tmdbSeason: tmdbMapping?.season,
+          episodeBase: tmdbMapping?.episodeBase,
+          backdrop: base.backdrop || base.poster,
           runtime: m.duration || 24,
           directorOrCreator: base.studio,
           cast,
@@ -2508,11 +2651,23 @@ async function startServer() {
     const title = String(req.query.title || '').trim();
     const type = req.query.type === 'movie' ? 'movie' : 'tv';
     const year = String(req.query.year || '');
-    const animation = req.query.animation !== '0';
     if (!title) return res.status(400).json({ error: 'Missing title' });
 
-    const resolved = await resolveTMDBForTitle(title, type, { year, requireAnimation: animation });
-    return res.json(resolved || { tmdbId: null });
+    const resolved = await resolveAnimeTmdbMapping(
+      title,
+      type,
+      Number(year) || undefined,
+      null,
+      Number(req.query.episodes) || undefined
+    );
+    if (!resolved) return res.json({ tmdbId: null });
+    return res.json({
+      tmdbId: resolved.tmdbId,
+      matchedTitle: resolved.matchedTitle,
+      tmdbSeason: resolved.season,
+      episodeBase: resolved.episodeBase,
+      episodeCount: resolved.episodeCount,
+    });
   });
 
   // 6. MangaPill source (second manga source, Mihon-style)
@@ -2542,9 +2697,12 @@ async function startServer() {
     const season = Number(req.query.season) || 1;
     const episode = Number(req.query.episode) || 1;
     const anilistId = String(req.query.anilist || '');
-    if (!id) return res.status(400).json({ status: {} });
+    const malId = String(req.query.mal || '');
+    const tmdbSeason = Number(req.query.tseason) || season;
+    const episodeBase = Math.max(0, Number(req.query.epbase) || 0);
+    if (!id && !malId) return res.status(400).json({ status: {} });
 
-    const cacheKey = `health-${type}-${id}-${season}-${episode}-${anilistId}`;
+    const cacheKey = `health-${type}-${id}-${season}-${episode}-${anilistId}-${malId}-${tmdbSeason}-${episodeBase}`;
     const hit = getCached<Record<string, boolean>>(cacheKey);
     if (hit) return res.json({ status: hit });
 
@@ -2555,12 +2713,18 @@ async function startServer() {
       const result: Record<string, boolean> = {};
       await Promise.all(
         servers.map(async (server) => {
+          // Anime players take the MAL id and the arc episode. The TMDB players
+          // take the series id and the episode inside the TMDB season.
+          const target = server.needsAnimeId
+            ? { season, episode }
+            : { season: tmdbSeason, episode: episode + episodeBase };
           const url = server.buildUrl({
-            tmdbId: id,
-            season,
-            episode,
+            tmdbId: id || undefined,
+            malId: malId || undefined,
+            season: target.season,
+            episode: target.episode,
             type,
-            anilistId: server.needsAnimeId ? anilistId : undefined,
+            anilistId: anilistId || undefined,
           });
           if (!url) {
             result[server.id] = false;

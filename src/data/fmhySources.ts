@@ -7,7 +7,10 @@ export interface EmbedServer {
   basePriority: number;
   /** Categories / genres where this source has the strongest catalogue. */
   strengths: Array<'movies' | 'series' | 'anime' | 'kdrama' | 'manga' | 'manhwa'>;
-  /** Set when the source needs the AniList id instead of a TMDB id. */
+  /**
+   * Set when the source takes the MAL id and the arc episode number, not the
+   * TMDB season/episode position.
+   */
   needsAnimeId?: boolean;
   buildUrl: (params: {
     tmdbId?: string | number;
@@ -139,6 +142,7 @@ export const IN_SITE_EMBED_SERVERS: EmbedServer[] = [
     category: 'anime',
     basePriority: 20,
     strengths: ['anime'],
+    needsAnimeId: true,
     buildUrl: ({ malId, episode = 1 }) =>
       malId ? `https://vidsrc.me/embed/anime?mal=${malId}&ep=${episode}` : null,
   },

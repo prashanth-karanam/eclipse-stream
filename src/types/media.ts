@@ -50,6 +50,10 @@ export interface MediaItem {
   totalChapters?: number;
   type: 'movie' | 'tv' | 'manga';
   tmdbId?: string | number;
+  /** TMDB season that holds this anime arc. */
+  tmdbSeason?: number;
+  /** Episodes to add: this title's episode 1 is TMDB episode episodeBase + 1. */
+  episodeBase?: number;
   malId?: string | number;
   mangadexId?: string;
   status?: string;

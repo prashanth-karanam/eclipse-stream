@@ -267,9 +267,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             const resolved = await resolveTmdbId(
               full.title,
               full.type === 'movie' ? 'movie' : 'tv',
-              full.year
+              full.year,
+              typeof full.totalEpisodes === 'number' ? full.totalEpisodes : undefined
             );
-            if (resolved && !cancelled) full.tmdbId = resolved;
+            if (resolved && !cancelled) {
+              full.tmdbId = resolved.tmdbId;
+              full.tmdbSeason = resolved.tmdbSeason;
+              full.episodeBase = resolved.episodeBase;
+            }
           }
           if (cancelled) return;
           setEnrichedMedia(full);
@@ -337,7 +342,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
   // Ask the server which sources answer right now, so dead hosts never show.
   useEffect(() => {
-    if (!currentMedia || reading || !currentMedia.tmdbId) {
+    if (!currentMedia || reading || (!currentMedia.tmdbId && !currentMedia.malId)) {
       setSourceHealth({});
       return;
     }

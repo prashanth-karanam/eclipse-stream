@@ -53,17 +53,44 @@ export async function fetchManhwaPages(chapterId: string): Promise<string[]> {
   return data.pages || [];
 }
 
+export interface TmdbResolution {
+  tmdbId: number;
+  matchedTitle?: string;
+  /** TMDB season that holds this anime arc. */
+  tmdbSeason?: number;
+  /** Episodes to add: this title's episode 1 is TMDB episode episodeBase + 1. */
+  episodeBase?: number;
+  episodeCount?: number;
+}
+
 export async function resolveTmdbId(
   title: string,
   type: 'tv' | 'movie' = 'tv',
-  year?: string | number
-): Promise<number | null> {
+  year?: string | number,
+  episodes?: number
+): Promise<TmdbResolution | null> {
   const params = new URLSearchParams({ title, type });
   if (year) params.set('year', String(year));
+  if (episodes) params.set('episodes', String(episodes));
   const res = await fetch(`/api/resolve-tmdb?${params.toString()}`);
   if (!res.ok) return null;
   const data = await res.json();
-  return data.tmdbId || null;
+  return data?.tmdbId ? (data as TmdbResolution) : null;
+}
+
+/**
+ * Where this title's episode sits in TMDB. An anime arc that shares one TMDB
+ * season with other arcs gets the episode offset added.
+ */
+export function mapTmdbEpisode(
+  media: MediaItem,
+  season = 1,
+  episode = 1
+): { season: number; episode: number } {
+  return {
+    season: media.tmdbSeason || season,
+    episode: episode + (media.episodeBase || 0),
+  };
 }
 
 /** Source order per kind of title: the first healthy one becomes the default. */
@@ -112,14 +139,18 @@ export async function fetchSourceHealth(
   season = 1,
   episode = 1
 ): Promise<Record<string, boolean>> {
-  if (!media.tmdbId) return {};
+  if (!media.tmdbId && !media.malId) return {};
+  const mapped = mapTmdbEpisode(media, season, episode);
   const params = new URLSearchParams({
-    id: String(media.tmdbId),
+    id: media.tmdbId ? String(media.tmdbId) : '',
     type: media.type === 'movie' || media.category === 'movies' ? 'movie' : 'tv',
     season: String(season),
     episode: String(episode),
+    tseason: String(mapped.season),
+    epbase: String(mapped.episode - episode),
   });
   if (media.source === 'anilist-anime') params.set('anilist', String(media.sourceId));
+  if (media.malId) params.set('mal', String(media.malId));
   try {
     const res = await fetch(`/api/sources/health?${params.toString()}`);
     if (!res.ok) return {};
@@ -138,12 +169,14 @@ export function buildEmbedUrl(
 ): string | null {
   const server = IN_SITE_EMBED_SERVERS.find((s) => s.id === serverId);
   if (!server) return null;
+  // Anime players count episodes inside the arc, TMDB players inside the season.
+  const target = server.needsAnimeId ? { season, episode } : mapTmdbEpisode(media, season, episode);
   return server.buildUrl({
     tmdbId: media.tmdbId,
     malId: media.malId,
     anilistId: media.source === 'anilist-anime' ? media.sourceId : undefined,
-    season,
-    episode,
+    season: target.season,
+    episode: target.episode,
     type: media.type === 'movie' || media.category === 'movies' ? 'movie' : 'tv',
     trailerYoutubeId: media.trailerYoutubeId,
   });
